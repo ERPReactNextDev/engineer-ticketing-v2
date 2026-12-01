@@ -22,10 +22,17 @@ import { db } from "@/lib/firebase";
 import { collection, query, where, onSnapshot, limit, orderBy } from "firebase/firestore";
 import { cn } from "@/lib/utils";
 import { isAfter } from "date-fns";
+import {
+    checkDialuxServicePermission,
+    countDialuxUnreadMessages,
+    subscribeToDialuxRequests,
+} from "@/lib/dialux-supabase";
 
 export default function EngiconnectDashboard() {
     const router = useRouter()
     const [userId, setUserId] = useState<string | null>(null)
+    const [userReferenceId, setUserReferenceId] = useState("")
+    const [canAccessDialux, setCanAccessDialux] = useState(false)
     const [isLoading, setIsLoading] = useState<boolean>(true)
     const [currentTime, setCurrentTime] = useState(new Date())
     const [weather, setWeather] = useState({ temp: "--", condition: "Syncing...", code: 0 });
@@ -81,7 +88,7 @@ export default function EngiconnectDashboard() {
         { label: "SPF Shop Drawing Request", icon: StreetLightIcon, count: notifications.shopDrawing, msgCount: notifications.unreadByService.shopDrawing, path: "/request/shop-drawing" },
         { label: "Testing Monitoring", icon: ClipboardCheck, count: notifications.testingActive + notifications.testingOverdue, msgCount: 0, path: "/request/testing" },
         { label: "Other Request", icon: MoreHorizontal, count: notifications.otherRequest, msgCount: notifications.unreadByService.other, path: "/request/other" },
-    ];
+    ].filter(service => service.path !== "/request/dialux" || canAccessDialux);
 
     const itemsPerPage = 6; 
     const totalPages = Math.ceil(services.length / itemsPerPage);
@@ -146,11 +153,26 @@ export default function EngiconnectDashboard() {
             try {
                 const res = await fetch(`/api/user?id=${encodeURIComponent(storedUserId)}`)
                 const data = await res.json()
+                setUserReferenceId(String(data.ReferenceID ?? "").trim())
                 setUserDetails({ Firstname: data.Firstname || "User", Position: data.Position || "Member", profilePicture: data.profilePicture || "" })
             } catch (error) { console.error(error) } finally { setIsLoading(false) }
         }
         fetchPersonnelRecord()
     }, [])
+
+    useEffect(() => {
+        if (!userId) return;
+        let active = true;
+        checkDialuxServicePermission(userId)
+            .then(allowed => {
+                if (active) setCanAccessDialux(allowed);
+            })
+            .catch(error => {
+                if (active) setCanAccessDialux(false);
+                console.error("Failed to verify DIALux dashboard permissions:", error);
+            });
+        return () => { active = false; };
+    }, [userId]);
 
     useEffect(() => {
         if (!db || !userId) return;
@@ -167,14 +189,16 @@ export default function EngiconnectDashboard() {
         const unsubOther = onSnapshot(query(collection(db, "other_requests"), where("status", "==", "PENDING")),
             (snap) => setNotifications(prev => ({ ...prev, otherRequest: snap.size })));
 
-        const unsubDialuxPending = onSnapshot(query(collection(db, "dialux_requests"), where("status", "==", "PENDING")),
-            (snap) => setNotifications(prev => ({ ...prev, dialuxRequest: snap.size })));
-
-        const unsubDialuxProgress = onSnapshot(query(collection(db, "dialux_requests"), where("status", "==", "IN_PROGRESS")),
-            (snap) => setNotifications(prev => ({ ...prev, dialuxInProgress: snap.size })));
-
-        const unsubDialuxDone = onSnapshot(query(collection(db, "dialux_requests"), where("status", "==", "COMPLETED")),
-            (snap) => setNotifications(prev => ({ ...prev, dialuxCompleted: snap.size })));
+        const unsubDialux = canAccessDialux ? subscribeToDialuxRequests(
+            { columns: "id,status" },
+            (rows) => setNotifications(prev => ({
+                ...prev,
+                dialuxRequest: rows.filter(row => row.status === "PENDING").length,
+                dialuxInProgress: rows.filter(row => row.status === "IN_PROGRESS").length,
+                dialuxCompleted: rows.filter(row => row.status === "COMPLETED").length,
+            })),
+            (error) => console.error("Failed to load Dialux notification counts:", error),
+        ) : () => {};
 
         const unsubTesting = onSnapshot(query(collection(db, "testing_tracker"), where("arrivalDate", "!=", null), limit(200)), (snap) => {
             let active = 0; let overdue = 0;
@@ -194,7 +218,6 @@ export default function EngiconnectDashboard() {
         // NOTE: Filtered to only the current user's own requests to avoid full collection reads.
         const targetCollections = [
             { key: 'jobRequest', col: 'job_requests' },
-            { key: 'dialux', col: 'dialux_requests' },
             { key: 'shopDrawing', col: 'shop_drawing_requests' },
             { key: 'other', col: 'other_requests' },
             { key: 'recommendation', col: 'recommendation_requests' },
@@ -229,37 +252,67 @@ export default function EngiconnectDashboard() {
             );
         });
 
+        const dialuxOwnerIds = Array.from(new Set([userReferenceId, userId].filter(Boolean) as string[]));
+        const unsubDialuxMessages = canAccessDialux ? subscribeToDialuxRequests(
+            { createdByIds: dialuxOwnerIds, columns: "id,created_by,messages" },
+            (rows) => {
+                const unreadCount = rows.reduce(
+                    (total, row) => total + countDialuxUnreadMessages(row.messages, userId),
+                    0,
+                );
+                setNotifications(prev => {
+                    const unreadByService = { ...prev.unreadByService, dialux: unreadCount };
+                    const unreadMessages = Object.values(unreadByService).reduce(
+                        (total, count) => total + (typeof count === "number" ? count : 0),
+                        0,
+                    );
+                    return { ...prev, unreadByService, unreadMessages };
+                });
+            },
+            (error) => console.error("Failed to load Dialux unread messages:", error),
+        ) : () => {};
+
         return () => { 
             unsubSite(); unsubShop(); unsubTesting(); unsubJob(); unsubOther(); 
-            unsubDialuxPending(); unsubDialuxProgress(); unsubDialuxDone();
+            unsubDialux();
+            unsubDialuxMessages();
             msgUnsubs.forEach(unsub => unsub());
         };
-    }, [userId]);
+    }, [userId, userReferenceId, canAccessDialux]);
 
     useEffect(() => {
         if (!db) return;
-        const qDialux = query(collection(db, "dialux_requests"), orderBy("createdAt", "desc"), limit(2));
         const qJob = query(collection(db, "job_requests"), orderBy("createdAt", "desc"), limit(2));
         const qShop = query(collection(db, "shop_drawing_requests"), orderBy("createdAt", "desc"), limit(2));
 
         const activitiesMap = new Map();
+        function publishActivity() {
+            const sorted = Array.from(activitiesMap.values())
+                .sort((a: any, b: any) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0))
+                .slice(0, 5);
+            setRecentActivity(sorted);
+        }
         function updateActivity(type: string, docs: any[]) {
             docs.forEach(doc => {
                 const data = doc.data();
                 activitiesMap.set(doc.id, { id: doc.id, type, ...data });
             });
-            const sorted = Array.from(activitiesMap.values())
-                .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0))
-                .slice(0, 5);
-            setRecentActivity(sorted);
+            publishActivity();
         }
 
-        const unsubDialux = onSnapshot(qDialux, (snap) => updateActivity('DIAlux', snap.docs));
+        const unsubDialuxActivity = canAccessDialux ? subscribeToDialuxRequests(
+            { columns: "id,project_name,status,priority,created_at,created_by,client_name", limit: 2 },
+            (rows) => {
+                rows.forEach(row =>                 activitiesMap.set(row.id, { ...row, type: "DIAlux" }));
+                publishActivity();
+            },
+            (error) => console.error("Failed to load Dialux activity:", error),
+        ) : () => {};
         const unsubJob = onSnapshot(qJob, (snap) => updateActivity('Job', snap.docs));
         const unsubShop = onSnapshot(qShop, (snap) => updateActivity('Shop', snap.docs));
 
-        return () => { unsubDialux(); unsubJob(); unsubShop(); };
-    }, []);
+        return () => { unsubDialuxActivity(); unsubJob(); unsubShop(); };
+    }, [canAccessDialux]);
 
     const totalNotifications = notifications.siteVisit + notifications.shopDrawing + notifications.testingOverdue + notifications.jobRequest + notifications.otherRequest + notifications.dialuxRequest;
 

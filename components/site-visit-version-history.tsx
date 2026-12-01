@@ -13,12 +13,30 @@ import {
 } from "@/components/ui/dialog";
 import {
   getSiteVisitHistory,
+  resolveSiteVisitPicNames,
+  splitSiteVisitPicValues,
   type AppointmentHistoryRow,
+  type SiteVisitUser,
 } from "@/lib/appointment-supabase";
+import {
+  getNewSiteVisitWorkflowStep,
+  getSiteVisitWorkflowStatus,
+  isNewSiteVisitWorkflow,
+  isSiteVisitCancelledStatus,
+  NEW_SITE_VISIT_WORKFLOW_STEPS,
+} from "@/lib/site-visit-workflow";
+import {
+  formatSiteVisitEngineerResults,
+  getSiteVisitResultProgress,
+} from "@/lib/site-visit-results";
+import { SiteVisitNotesDisplay } from "@/components/site-visit-notes-display";
+import { SiteVisitResultAttachmentLinks } from "@/components/site-visit-result-attachment-links";
 
 type SiteVisitVersionHistoryDialogProps = {
   appointmentId: string;
   siteVisitNo: string;
+  showPic?: boolean;
+  siteVisitUsers?: SiteVisitUser[];
 };
 
 const VERSION_SECTIONS = [
@@ -39,7 +57,9 @@ const VERSION_SECTIONS = [
   {
     title: "Visit details",
     fields: [
-      "appointment_date",
+      "site_visit_start_date",
+      "site_visit_end_date",
+      "appointment_dates",
       "address",
       "agenda",
       "notes",
@@ -48,6 +68,7 @@ const VERSION_SECTIONS = [
       "permits",
       "file_url",
       "confirmation_notes",
+      "revision_remarks",
       "cancel_reason",
     ],
   },
@@ -63,13 +84,15 @@ DISPLAY_FIELDS.add("contact_number");
 const CONTACT_FIELDS = ["contact_person", "designation", "email", "contact_number"] as const;
 const PILL_COLORS: Record<string, string> = {
   protocols: "border-blue-100 bg-blue-50 text-blue-700",
-  pic: "border-slate-200 bg-slate-50 text-slate-700",
+  pic: "border-blue-100 bg-blue-50 text-blue-700",
+  appointment_dates: "border-blue-100 bg-blue-50 text-blue-700",
   personnel: "border-blue-100 bg-blue-50 text-blue-700",
   ppe: "border-amber-100 bg-amber-50 text-amber-700",
   permits: "border-emerald-100 bg-emerald-50 text-emerald-700",
 };
 
 function formatFieldLabel(field: string): string {
+  if (field === "pic") return "Engineer PIC";
   return field
     .replace(/_/g, " ")
     .replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
@@ -90,6 +113,28 @@ function splitValues(value: unknown): string[] {
   return values
     .map((item) => (typeof item === "string" || typeof item === "number" ? String(item).trim() : ""))
     .filter(Boolean);
+}
+
+function getAppointmentDateValues(value: unknown): string[] {
+  let dates = value;
+  if (typeof dates === "string") {
+    try {
+      dates = JSON.parse(dates);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(dates)) return [];
+  return dates.filter((date): date is string =>
+    typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)
+  );
+}
+
+function formatAppointmentDate(value: string): string {
+  const date = new Date(`${value}T00:00:00`);
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
 function splitContactValues(value: unknown): string[] {
@@ -118,8 +163,15 @@ function formatValue(value: unknown, field: string): string {
   if (value === null || value === undefined || value === "") return "—";
   if (typeof value === "boolean") return value ? "Yes" : "No";
 
-  if (typeof value === "string" && field === "appointment_date") {
-    const date = new Date(value);
+  if (field === "appointment_dates") {
+    return getAppointmentDateValues(value).map(formatAppointmentDate).join(", ") || "—";
+  }
+
+  if (typeof value === "string" && (
+    field === "site_visit_start_date" ||
+    field === "site_visit_end_date"
+  )) {
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00`) : new Date(value);
     return Number.isNaN(date.getTime())
       ? value
       : date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -173,16 +225,44 @@ function VersionStatusStep({
 function VersionStatusTracker({
   status,
   changed,
+  updatedAt,
+  confirmationNotes,
+  pic,
+  revision,
 }: {
   status: string;
   changed: boolean;
+  updatedAt: unknown;
+  confirmationNotes: unknown;
+  pic: unknown;
+  revision: unknown;
 }) {
   const normalizedStatus = status.toUpperCase();
-  const isPending = normalizedStatus === "PENDING";
-  const isConfirmed = normalizedStatus === "CONFIRMED";
-  const isCompleted = normalizedStatus === "COMPLETED";
-  const isCancelled = normalizedStatus === "CANCELLED";
-  const StatusIcon = isCancelled ? XCircle : isCompleted ? CheckCircle2 : isConfirmed ? Clock : Activity;
+  const workflowStatus = getSiteVisitWorkflowStatus(normalizedStatus, revision);
+  const isNewWorkflow = isNewSiteVisitWorkflow(updatedAt);
+  const isPending = workflowStatus === "PENDING";
+  const isConfirmed = workflowStatus === "CONFIRMED";
+  const isCompleted = workflowStatus === "COMPLETED";
+  const isCancelled = isSiteVisitCancelledStatus(workflowStatus);
+  const resultProgress = getSiteVisitResultProgress(confirmationNotes, pic);
+  const currentNewStep = getNewSiteVisitWorkflowStep(
+    workflowStatus,
+    resultProgress.hasAnyResult,
+    resultProgress.allSubmitted,
+  );
+  const StatusIcon = isCancelled ? XCircle : isCompleted || currentNewStep === 7 ? CheckCircle2 : isConfirmed ? Clock : Activity;
+  const newWorkflowLabels = [
+    "Forward to TSM",
+    "Forward to Sales Head",
+    "Engineering Manager Assignment",
+    "Forward to Co-Engineers",
+    "Waiting for Other Co-Engineers",
+    workflowStatus === "SITE VISIT RESULT FORWARD TO ENGINEERING LEADER"
+      ? "Forwarded to Engineering Leader"
+      : "Engineering Leader Approval",
+    "Engineering Manager Forward Result to Sales",
+    "Result Forwarded to Sales",
+  ];
 
   return (
     <div className="mb-6 flex flex-col gap-3 rounded-xl border border-slate-200/70 bg-white p-3 shadow-sm md:flex-row md:items-center">
@@ -196,22 +276,46 @@ function VersionStatusTracker({
           <span className="text-[10px] font-black uppercase tracking-tight text-slate-900">
             {normalizedStatus}
           </span>
+          {isNewWorkflow && <span className="text-[8px] font-semibold uppercase text-blue-700">New workflow</span>}
           {changed && <span className="text-[8px] font-semibold uppercase text-amber-700">Status changed</span>}
         </div>
       </div>
 
-      <div className="relative flex flex-1 items-center px-2">
-        <div className="absolute left-0 top-1/2 z-0 h-0.5 w-full -translate-y-1/2 bg-slate-100" />
-        <div
-          className="absolute left-0 top-1/2 z-0 h-0.5 -translate-y-1/2 bg-blue-500 transition-all"
-          style={{ width: isCompleted ? "100%" : isConfirmed ? "50%" : "0%" }}
-        />
-        <div className="relative z-10 flex w-full items-center justify-between">
-          <VersionStatusStep active={true} completed={!isPending} label="Pending" />
-          <VersionStatusStep active={isConfirmed || isCompleted} completed={isCompleted} label="Completed" />
-          <VersionStatusStep active={isCompleted} completed={isCompleted} label="Acknowledged" />
+      {isNewWorkflow ? (
+        <div className="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-5">
+          {NEW_SITE_VISIT_WORKFLOW_STEPS.map((step, index) => {
+            const active = index === currentNewStep;
+            const completed = currentNewStep >= 0 && index < currentNewStep;
+            return (
+              <div key={`${step}-${index}`} className="flex items-center gap-1.5">
+                <span className={`flex size-5 shrink-0 items-center justify-center rounded-full text-[8px] font-black ${
+                  active ? "bg-blue-600 text-white" : completed ? "bg-emerald-500 text-white" : "bg-slate-100 text-slate-400"
+                }`}>
+                  {completed ? <CheckCircle2 size={11} /> : index + 1}
+                </span>
+                <span className={`text-[7px] font-bold uppercase leading-tight ${
+                  active ? "text-blue-700" : completed ? "text-emerald-700" : "text-slate-400"
+                }`}>
+                  {newWorkflowLabels[index]}
+                </span>
+              </div>
+            );
+          })}
         </div>
-      </div>
+      ) : (
+        <div className="relative flex flex-1 items-center px-2">
+          <div className="absolute left-0 top-1/2 z-0 h-0.5 w-full -translate-y-1/2 bg-slate-100" />
+          <div
+            className="absolute left-0 top-1/2 z-0 h-0.5 -translate-y-1/2 bg-blue-500 transition-all"
+            style={{ width: isCompleted ? "100%" : isConfirmed ? "50%" : "0%" }}
+          />
+          <div className="relative z-10 flex w-full items-center justify-between">
+            <VersionStatusStep active={true} completed={!isPending} label="Pending" />
+            <VersionStatusStep active={isConfirmed || isCompleted} completed={isCompleted} label="Completed" />
+            <VersionStatusStep active={isCompleted} completed={isCompleted} label="Acknowledged" />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -219,10 +323,11 @@ function VersionStatusTracker({
 function getChangedFields(
   current: AppointmentHistoryRow,
   previous?: AppointmentHistoryRow,
+  showPic = false,
 ): Set<string> {
   if (!previous) return new Set();
 
-  const fields = DISPLAY_FIELDS;
+  const fields = showPic ? DISPLAY_FIELDS : new Set([...DISPLAY_FIELDS].filter((field) => field !== "pic"));
   return new Set(
     [...fields].filter((field) =>
       JSON.stringify(current[field]) !== JSON.stringify(previous[field])
@@ -233,6 +338,8 @@ function getChangedFields(
 export function SiteVisitVersionHistoryDialog({
   appointmentId,
   siteVisitNo,
+  showPic = false,
+  siteVisitUsers = [],
 }: SiteVisitVersionHistoryDialogProps) {
   const [open, setOpen] = useState(false);
   const [versions, setVersions] = useState<AppointmentHistoryRow[]>([]);
@@ -271,8 +378,8 @@ export function SiteVisitVersionHistoryDialog({
   const selectedVersion = selectedIndex >= 0 ? versions[selectedIndex] : null;
   const previousVersion = selectedIndex >= 0 ? versions[selectedIndex + 1] : undefined;
   const changedFields = useMemo(
-    () => selectedVersion ? getChangedFields(selectedVersion, previousVersion) : new Set<string>(),
-    [selectedVersion, previousVersion],
+    () => selectedVersion ? getChangedFields(selectedVersion, previousVersion, showPic) : new Set<string>(),
+    [selectedVersion, previousVersion, showPic],
   );
   const selectedContacts = selectedVersion ? getContacts(selectedVersion) : [];
   const contactsChanged = CONTACT_FIELDS.some((field) => changedFields.has(field));
@@ -385,12 +492,18 @@ export function SiteVisitVersionHistoryDialog({
                   <VersionStatusTracker
                     status={String(selectedVersion.status || "PENDING")}
                     changed={changedFields.has("status")}
+                    updatedAt={selectedVersion.updated_at}
+                    confirmationNotes={selectedVersion.confirmation_notes}
+                    pic={selectedVersion.pic}
+                    revision={selectedVersion.site_visit_revision}
                   />
 
                   {VERSION_SECTIONS.map((section) => {
                     const sectionFields = section.fields.filter((field) =>
+                      (field !== "pic" || showPic) && (
                       selectedVersion[field] !== undefined ||
                       previousVersion?.[field] !== undefined
+                      )
                     );
                     const hasContacts = section.title === "Visit details" &&
                       CONTACT_FIELDS.some((field) =>
@@ -409,9 +522,13 @@ export function SiteVisitVersionHistoryDialog({
                             const value = selectedVersion[field];
                             const isChanged = changedFields.has(field);
                             const isUrl = typeof value === "string" && /^https?:\/\//i.test(value);
-                            const listValues = ["protocols", "pic", "personnel", "ppe", "permits"].includes(field)
-                              ? splitValues(value)
-                              : [];
+                            const listValues = field === "appointment_dates"
+                              ? getAppointmentDateValues(value)
+                              : field === "pic"
+                                ? splitSiteVisitPicValues(resolveSiteVisitPicNames(value, siteVisitUsers))
+                                : ["protocols", "personnel", "ppe", "permits"].includes(field)
+                                  ? splitValues(value)
+                                  : [];
 
                             return (
                               <div
@@ -429,7 +546,9 @@ export function SiteVisitVersionHistoryDialog({
                                   )}
                                 </dt>
                                 <dd className="mt-1 break-words text-xs text-slate-800">
-                                  {isUrl ? (
+                                  {field === "notes" ? (
+                                    <SiteVisitNotesDisplay value={value} />
+                                  ) : isUrl ? (
                                     <a
                                       href={value}
                                       target="_blank"
@@ -445,14 +564,26 @@ export function SiteVisitVersionHistoryDialog({
                                           key={`${field}-${item}-${index}`}
                                           className={`inline-flex rounded-full border px-2 py-0.5 text-[8px] font-black uppercase ${PILL_COLORS[field] || "border-slate-200 bg-slate-50 text-slate-700"}`}
                                         >
-                                          {item}
+                                          {field === "appointment_dates" ? formatAppointmentDate(item) : item}
                                         </span>
                                       ))}
                                     </div>
                                   ) : (
-                                    <pre className="whitespace-pre-wrap break-words font-sans">
-                                      {formatValue(value, field)}
-                                    </pre>
+                                    <>
+                                      <pre className="whitespace-pre-wrap break-words font-sans">
+                                        {field === "confirmation_notes" && isNewSiteVisitWorkflow(selectedVersion.updated_at)
+                                          ? formatSiteVisitEngineerResults(value, selectedVersion.pic)
+                                          : formatValue(value, field)}
+                                      </pre>
+                                      {field === "confirmation_notes" &&
+                                        isNewSiteVisitWorkflow(selectedVersion.updated_at) &&
+                                        getSiteVisitResultProgress(value, selectedVersion.pic).reports.map((report) => (
+                                          <SiteVisitResultAttachmentLinks
+                                            key={report.referenceId}
+                                            attachments={report.attachments}
+                                          />
+                                        ))}
+                                    </>
                                   )}
                                 </dd>
                               </div>

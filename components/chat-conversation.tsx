@@ -2,11 +2,16 @@
 
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { db } from "@/lib/firebase";
+import { isVisibleChatMessage } from "@/lib/chat-message-visibility";
 import { doc, updateDoc, onSnapshot, Timestamp, arrayUnion, setDoc, serverTimestamp, deleteDoc, query, collection, where } from "firebase/firestore";
 import { cn } from "@/lib/utils";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+import {
+  saveDialuxChatMessages,
+  subscribeToDialuxRequest,
+} from "@/lib/dialux-supabase";
 import {
   Send,
   Paperclip,
@@ -71,6 +76,7 @@ export default function ChatConversation({
   title,
   searchQuery = "",
 }: ChatConversationProps) {
+  const isSupabaseDialux = collectionName === "dialux_requests";
   const [messages, setMessages] = useState<Message[]>(initialMessages);
   const [chatMessage, setChatMessage] = useState("");
   const [isSending, setIsSending] = useState(false);
@@ -80,8 +86,9 @@ export default function ChatConversation({
 
   // Filter messages based on search query
   const filteredMessages = useMemo(() => {
-    if (!searchQuery.trim()) return messages;
-    return messages.filter(m => 
+    const visibleMessages = messages.filter(isVisibleChatMessage);
+    if (!searchQuery.trim()) return visibleMessages;
+    return visibleMessages.filter(m => 
       m.text?.toLowerCase().includes(searchQuery.toLowerCase())
     );
   }, [messages, searchQuery]);
@@ -107,7 +114,7 @@ export default function ChatConversation({
 
   // FEATURE: TYPING INDICATORS (WRITE) - When user types
   useEffect(() => {
-    if (!requestId || !currentUserId) return;
+    if (!requestId || !currentUserId || isSupabaseDialux) return;
     const typingRef = doc(db, "typing_indicators", `${requestId}_${currentUserId}`);
     if (chatMessage.length > 0) {
       setDoc(typingRef, { userName, updatedAt: serverTimestamp() });
@@ -120,11 +127,41 @@ export default function ChatConversation({
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
       deleteDoc(typingRef);
     };
-  }, [chatMessage, requestId, currentUserId, userName]);
+  }, [chatMessage, requestId, currentUserId, userName, isSupabaseDialux]);
 
   // Real-time sync
   useEffect(() => {
     if (!requestId || !collectionName) return;
+    if (isSupabaseDialux) {
+      let active = true;
+      const unsubscribe = subscribeToDialuxRequest(
+        requestId,
+        (request) => {
+          if (active && request) {
+            setMessages(request.messages.filter((message): message is Message => (
+              typeof message === "object"
+              && message !== null
+              && "id" in message
+              && typeof message.id === "string"
+              && "text" in message
+              && typeof message.text === "string"
+              && "senderId" in message
+              && typeof message.senderId === "string"
+              && "senderName" in message
+              && typeof message.senderName === "string"
+              && "time" in message
+              && typeof message.time === "string"
+            )));
+          }
+        },
+        (error) => console.error("Supabase Dialux chat sync failed:", error),
+      );
+      return () => {
+        active = false;
+        unsubscribe();
+      };
+    }
+
     const docRef = doc(db, collectionName, requestId);
     const unsubscribe = onSnapshot(docRef, (snapshot) => {
       if (snapshot.exists()) {
@@ -135,11 +172,11 @@ export default function ChatConversation({
       }
     });
     return () => unsubscribe();
-  }, [requestId, collectionName]);
+  }, [requestId, collectionName, isSupabaseDialux]);
 
   // FEATURE: TYPING INDICATORS (READ) - Listen to other users typing
   useEffect(() => {
-    if (!requestId) return;
+    if (!requestId || isSupabaseDialux) return;
     const typingQuery = query(
       collection(db, "typing_indicators"),
       where("requestId", "==", requestId)
@@ -155,7 +192,7 @@ export default function ChatConversation({
       setTypingUsers(users);
     });
     return () => unsubscribe();
-  }, [requestId, userName]);
+  }, [requestId, userName, isSupabaseDialux]);
 
   // Scroll to bottom on new messages
   useEffect(() => {
@@ -173,6 +210,22 @@ export default function ChatConversation({
     if (prevStatus.current !== status && status !== "PENDING" && status !== "JR FORM FORWARD TO ENGINEERING" && requestId) {
       const injectSystemMessage = async () => {
         try {
+          if (isSupabaseDialux) {
+            await saveDialuxChatMessages(requestId, [
+              ...messages,
+              {
+                id: `sys-${Date.now()}`,
+                text: `PROJECT STATUS UPDATED TO: ${status}`,
+                senderId: "system",
+                senderName: "System",
+                role: "system",
+                time: new Date().toISOString(),
+                isSystem: true,
+                seenBy: [currentUserId]
+              },
+            ]);
+            return;
+          }
           const docRef = doc(db, collectionName, requestId);
           await updateDoc(docRef, {
             messages: arrayUnion({
@@ -191,7 +244,7 @@ export default function ChatConversation({
       injectSystemMessage();
     }
     prevStatus.current = status;
-  }, [status, requestId, collectionName, currentUserId]);
+  }, [status, requestId, collectionName, currentUserId, isSupabaseDialux, messages]);
 
   // Handle scroll button visibility
   useEffect(() => {
@@ -288,7 +341,6 @@ export default function ChatConversation({
     setReplyingTo(null);
 
     try {
-      const docRef = doc(db, collectionName, requestId);
       const newMessage = {
         id: Math.random().toString(36).substring(2, 11),
         text: content,
@@ -308,21 +360,26 @@ export default function ChatConversation({
         } : null
       };
 
-      try {
-        await updateDoc(docRef, {
-          messages: arrayUnion(newMessage),
-          updatedAt: serverTimestamp()
-        });
-      } catch (docError: any) {
-        // If document doesn't exist, create it with setDoc
-        if (docError.code === 'not-found') {
-          await setDoc(docRef, {
-            messages: [newMessage],
-            createdAt: serverTimestamp(),
+      if (isSupabaseDialux) {
+        await saveDialuxChatMessages(requestId, [...messages, newMessage]);
+      } else {
+        const docRef = doc(db, collectionName, requestId);
+        try {
+          await updateDoc(docRef, {
+            messages: arrayUnion(newMessage),
             updatedAt: serverTimestamp()
           });
-        } else {
-          throw docError;
+        } catch (docError: any) {
+          // If document doesn't exist, create it with setDoc
+          if (docError.code === 'not-found') {
+            await setDoc(docRef, {
+              messages: [newMessage],
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            });
+          } else {
+            throw docError;
+          }
         }
       }
       sentSound.current?.play().catch(() => {});
@@ -335,7 +392,7 @@ export default function ChatConversation({
     } finally {
       setIsSending(false);
     }
-  }, [chatMessage, currentUserId, userName, userRole, profilePicture, replyingTo, requestId, collectionName, scrollToBottom, isSending]);
+  }, [chatMessage, currentUserId, userName, userRole, profilePicture, replyingTo, requestId, collectionName, scrollToBottom, isSending, isSupabaseDialux, messages]);
 
   // Keyboard shortcut
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -348,7 +405,6 @@ export default function ChatConversation({
   // Toggle reaction
   const toggleReaction = async (msgId: string, emoji: string) => {
     try {
-      const docRef = doc(db, collectionName, requestId);
       const updatedMessages = messages.map((m) => {
         if (m.id !== msgId) return m;
         const reactions = { ...(m.reactions || {}) };
@@ -361,7 +417,13 @@ export default function ChatConversation({
         }
         return { ...m, reactions };
       });
-      await updateDoc(docRef, { messages: updatedMessages });
+      if (isSupabaseDialux) {
+        await saveDialuxChatMessages(requestId, updatedMessages);
+      } else {
+        const docRef = doc(db, collectionName, requestId);
+        await updateDoc(docRef, { messages: updatedMessages });
+      }
+      setMessages(updatedMessages);
     } catch (e) {
       toast.error("Failed to update reaction");
     }
@@ -370,11 +432,16 @@ export default function ChatConversation({
   // Toggle resolve
   const toggleResolve = async (msgId: string) => {
     try {
-      const docRef = doc(db, collectionName, requestId);
       const updatedMessages = messages.map((m) =>
         m.id === msgId ? { ...m, isResolved: !m.isResolved } : m
       );
-      await updateDoc(docRef, { messages: updatedMessages });
+      if (isSupabaseDialux) {
+        await saveDialuxChatMessages(requestId, updatedMessages);
+      } else {
+        const docRef = doc(db, collectionName, requestId);
+        await updateDoc(docRef, { messages: updatedMessages });
+      }
+      setMessages(updatedMessages);
       toast.success("Status updated");
       setActiveMessageId(null);
     } catch (e) {
@@ -399,7 +466,8 @@ export default function ChatConversation({
 
   // Unread count - using seenBy like collaboration-hub
   const unreadCount = useMemo(() => {
-    return messages.filter(msg => 
+    return messages.filter(msg =>
+      isVisibleChatMessage(msg) &&
       msg.senderId !== currentUserId && 
       !msg.seenBy?.includes(currentUserId)
     ).length;

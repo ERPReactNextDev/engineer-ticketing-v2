@@ -176,11 +176,11 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
           console.error("Failed to fetch Supabase role:", e)
         }
 
-        const firestoreRoleFull = engiconnectRole
+        const profileRoleFull = engiconnectRole
         
         /**
          * ROLE DETECTION:
-         * - Display Role: Use full Firestore role name (TERRITORY SALES MANAGER, MANAGER, etc.)
+         * - Display Role: Use the full Supabase profile role name
          * - Logic Role: Use abbreviated for permissions (TSM, TSA, MANAGER)
          */
         const isSalesDept = dept === "SALES"
@@ -189,7 +189,7 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
         // Sales-specific role detection based on Position
         const isTSM = isSalesDept 
           ? (position.includes("TERRITORY SALES MANAGER") && !position.includes("ASSOCIATE"))
-          : (firestoreRoleFull === "TSM" || firestoreRoleFull === "TERRITORY SALES MANAGER")
+          : (profileRoleFull === "TSM" || profileRoleFull === "TERRITORY SALES MANAGER")
         
         const isTSA = isSalesDept && position.includes("TERRITORY SALES ASSOCIATE")
         
@@ -197,16 +197,16 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
           ? (position.includes("SALES HEAD") || (position.includes("MANAGER") && !position.includes("TERRITORY")))
           : isAdminDept
           ? position.includes("MANAGER")
-          : (firestoreRoleFull === "MANAGER" || firestoreRoleFull === "SALES HEAD")
+          : (profileRoleFull === "MANAGER" || profileRoleFull === "SALES HEAD")
         
         // Determine abbreviated role for logic/permissions
-        let logicRole = firestoreRoleFull
+        let logicRole = profileRoleFull
         if (isManager) logicRole = "MANAGER"
         else if (isTSM) logicRole = "TSM"
         else if (isTSA) logicRole = "TSA"
         
-        // Display role: Use Position for Sales and Admin depts (matches Firestore permission doc IDs)
-        let displayRole = firestoreRoleFull
+        // Display role: Use Position for Sales and Admin permission keys.
+        let displayRole = profileRoleFull
         if ((isSalesDept || isAdminDept) && position && !position.includes("MEMBER")) {
           displayRole = position  // e.g. "TERRITORY SALES ASSOCIATE", "STAFF", "ADMIN MANAGER"
         }

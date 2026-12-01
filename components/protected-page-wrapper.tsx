@@ -9,9 +9,9 @@ import { conxStorage, clearAllCookies } from "@/utils/storage-helper";
 
 // Helper to make API calls
 const fetchFromAPI = async (endpoint: string, options?: RequestInit) => {
-  const API_BASE = process.env.NODE_ENV === 'production'
-    ? (typeof window !== 'undefined' ? window.location.origin : 'https://conx.devtech-erp-solutions.cloud')
-    : 'http://localhost:3000'
+  const API_BASE = typeof window !== "undefined"
+    ? window.location.origin
+    : "https://conx.devtech-erp-solutions.cloud";
   const res = await fetch(`${API_BASE}${endpoint}`, options)
   if (!res.ok) throw new Error(`API error: ${res.status}`)
   return res.json()
@@ -47,15 +47,22 @@ function ProtectedContent({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const pathname = usePathname() || ""; // Default to empty string to avoid null errors
-  const [loading, setLoading] = useState(!hasBeenVerifiedThisSession);
+  const requiredService = getRequiredService(pathname);
+  const isStrictDialuxRoute = requiredService === "dialux";
+  const [loading, setLoading] = useState(!hasBeenVerifiedThisSession || isStrictDialuxRoute);
   const [progress, setProgress] = useState(hasBeenVerifiedThisSession ? 100 : 0);
   const [accessDenied, setAccessDenied] = useState(false);
 
   useEffect(() => {
     // Kung verified na sa session na ito, huwag nang mag-loading
-    if (hasBeenVerifiedThisSession) {
+    if (hasBeenVerifiedThisSession && !isStrictDialuxRoute) {
       setLoading(false);
       return;
+    }
+
+    if (isStrictDialuxRoute) {
+      setLoading(true);
+      setAccessDenied(false);
     }
 
     // Progress bar animation logic
@@ -74,13 +81,7 @@ function ProtectedContent({ children }: { children: React.ReactNode }) {
         const finalUserId = delegatedUserId || userIdFromStorage;
 
         // 1. ENVIRONMENT SELECTION & SESSION CHECK
-        const hostname = window.location.hostname;
-        const isLocal = hostname === "localhost" || hostname === "127.0.0.1";
-        const isVercel = hostname.includes("vercel.app");
-
-        const API_BASE = isLocal
-          ? "http://localhost:3000"
-          : window.location.origin;
+        const API_BASE = window.location.origin;
 
         const headers: HeadersInit = { "x-device-id": deviceId };
         if (finalUserId) headers["x-delegated-user-id"] = finalUserId;
@@ -117,7 +118,7 @@ function ProtectedContent({ children }: { children: React.ReactNode }) {
 
         // 2. ROLE & BYPASS LOGIC (SUPABASE)
         // Kung IT o PROCUREMENT ang department, bypass na ang checking ng Role
-        if (userDept !== "IT" && userDept !== "PROCUREMENT" && finalUserId) {
+        if (!isStrictDialuxRoute && userDept !== "IT" && userDept !== "PROCUREMENT" && finalUserId) {
           try {
             const permissionCheck = await fetchFromAPI(`/api/permissions/check?userId=${finalUserId}`)
             const { isDashboardAllowed, bypass, forceLogout } = permissionCheck
@@ -149,13 +150,19 @@ function ProtectedContent({ children }: { children: React.ReactNode }) {
 
         // 3. CHECK SERVICE PERMISSIONS (NEW)
         // For appointments and requests, check if user has service enabled
-        const requiredService = getRequiredService(pathname)
-        if (requiredService && userDept !== "IT" && userDept !== "PROCUREMENT") {
+        if (requiredService && (isStrictDialuxRoute || (userDept !== "IT" && userDept !== "PROCUREMENT"))) {
           try {
-            const permissionCheck = await fetchFromAPI(`/api/permissions/check?userId=${finalUserId}`)
+            const serviceQuery = isStrictDialuxRoute ? "&service=dialux" : "";
+            const permissionCheck = await fetchFromAPI(
+              `/api/permissions/check?userId=${encodeURIComponent(finalUserId || "")}${serviceQuery}`,
+            )
             const { services } = permissionCheck
-            
-            if (services && !services[requiredService]) {
+
+            if (
+              isStrictDialuxRoute
+                ? permissionCheck.hasAccess !== true || services?.dialux !== true
+                : services && !services[requiredService]
+            ) {
               // User doesn't have permission for this service
               setAccessDenied(true);
               setLoading(false);
@@ -164,7 +171,13 @@ function ProtectedContent({ children }: { children: React.ReactNode }) {
             }
           } catch (error) {
             console.warn("Service permission check error:", error);
-            // On error, allow access (fail-safe)
+            if (isStrictDialuxRoute) {
+              setAccessDenied(true);
+              setLoading(false);
+              clearInterval(progressInterval);
+              return;
+            }
+            // Preserve existing fail-safe behavior for other services.
           }
         }
 
@@ -194,7 +207,7 @@ function ProtectedContent({ children }: { children: React.ReactNode }) {
 
     checkSessionAndPermissions();
     return () => clearInterval(progressInterval);
-  }, [router, searchParams, pathname]);
+  }, [router, searchParams, pathname, requiredService, isStrictDialuxRoute]);
 
   // SCREEN 1: ACCESS DENIED UI
   if (accessDenied) {

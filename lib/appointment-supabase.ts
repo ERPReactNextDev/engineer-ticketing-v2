@@ -8,7 +8,9 @@ const FIELD_MAP: Record<string, string> = {
   contact_number: "contactNumber",
   designation: "designation",
   requestor_phone: "requestorPhone",
-  appointment_date: "appointmentDate",
+  appointment_dates: "appointmentDates",
+  site_visit_start_date: "siteVisitStartDate",
+  site_visit_end_date: "siteVisitEndDate",
   file_url: "fileUrl",
   submitted_by: "submittedBy",
   submitted_by_name: "submittedByName",
@@ -46,7 +48,15 @@ export function normalizeAppointment(row: Record<string, any>) {
     if (normalized[snake] !== undefined) normalized[camel] = normalized[snake];
   });
 
-  ["pendingAt", "confirmedAt", "completedAt", "cancelledAt", "assignedAt", "createdAt", "updatedAt", "appointmentDate"].forEach((field) => {
+  [
+    "pendingAt",
+    "confirmedAt",
+    "completedAt",
+    "cancelledAt",
+    "assignedAt",
+    "createdAt",
+    "updatedAt",
+  ].forEach((field) => {
     const value = normalized[field];
     if (typeof value === "string") {
       const date = new Date(value);

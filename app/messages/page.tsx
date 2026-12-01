@@ -12,6 +12,13 @@ import {
 } from "lucide-react";
 import { db } from "@/lib/firebase";
 import { collection, onSnapshot, query, where } from "firebase/firestore";
+import {
+    checkDialuxServicePermission,
+    countDialuxUnreadMessages,
+    getDialuxLastMessageTime,
+    getDialuxTimestampMillis,
+    subscribeToDialuxRequests,
+} from "@/lib/dialux-supabase";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import ChatMessageListItem from "@/components/chat-message-list-item";
@@ -54,12 +61,22 @@ function MessagesContent() {
     const [userRole, setUserRole] = useState<string>("");
     const [userDept, setUserDept] = useState<string>("");
     const [subordinateIds, setSubordinateIds] = useState<string[]>([]);
+    const [dialuxSubordinateIds, setDialuxSubordinateIds] = useState<string[]>([]);
+    const [userReferenceId, setUserReferenceId] = useState("");
+    const [canAccessDialux, setCanAccessDialux] = useState(false);
     const [allRequests, setAllRequests] = useState<any[]>([]);
     const [selectedRequest, setSelectedRequest] = useState<{id: string, coll: string} | null>(null);
     const [searchTerm, setSearchTerm] = useState("");
     const [filterCategory, setFilterCategory] = useState<string>("all");
     const [isSearching, setIsSearching] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
+
+    const visibleCollections = useMemo(
+        () => canAccessDialux
+            ? COLLECTIONS
+            : COLLECTIONS.filter(collection => collection.id !== "dialux_requests"),
+        [canAccessDialux],
+    );
 
     const getProjectLink = (coll: string, id: string) => {
         if (coll === 'appointments') return `/appointments/site-visit/${id}`;
@@ -78,18 +95,24 @@ function MessagesContent() {
             .then(res => res.json())
             .then(async (mongoData) => {
                 setUserData(mongoData);
+                setUserReferenceId(String(mongoData.ReferenceID ?? "").trim());
                 const dept = (mongoData.Department || mongoData.department || "").toUpperCase();
                 const position = (mongoData.Position || "").toUpperCase();
-                
-                // Get Firestore role for strict detection
-                const { doc, getDoc } = await import("firebase/firestore");
-                const userDoc = await getDoc(doc(db, "users", storedId));
-                const firestoreRole = (userDoc.exists() ? (userDoc.data().Role || userDoc.data().role || "MEMBER") : "MEMBER").toUpperCase();
-                
+                const profileRole = String(
+                    mongoData.engiconnect_role || mongoData.Role || mongoData.role || "MEMBER",
+                ).toUpperCase();
+
+                checkDialuxServicePermission(storedId)
+                    .then(setCanAccessDialux)
+                    .catch(error => {
+                        setCanAccessDialux(false);
+                        console.error("Failed to verify DIALux message permissions:", error);
+                    });
+
                 const isSalesDept = dept === "SALES";
-                const isManager = firestoreRole === "MANAGER" || firestoreRole === "SALES HEAD" || (isSalesDept && (position === "MANAGER" || position === "SALES HEAD" || position.includes("GENERAL MANAGER")));
-                const isTSM = firestoreRole === "TSM" || firestoreRole === "TERRITORY SALES MANAGER" || (isSalesDept && position.includes("TERRITORY SALES MANAGER"));
-                const finalRole = isManager ? "MANAGER" : (isTSM ? "TSM" : firestoreRole);
+                const isManager = profileRole === "MANAGER" || profileRole === "SALES HEAD" || (isSalesDept && (position === "MANAGER" || position === "SALES HEAD" || position.includes("GENERAL MANAGER")));
+                const isTSM = profileRole === "TSM" || profileRole === "TERRITORY SALES MANAGER" || (isSalesDept && position.includes("TERRITORY SALES MANAGER"));
+                const finalRole = isManager ? "MANAGER" : (isTSM ? "TSM" : profileRole);
                 
                 setUserRole(finalRole);
                 setUserDept(dept);
@@ -139,6 +162,11 @@ function MessagesContent() {
                         });
                     }
                     setSubordinateIds(subs.map(u => u._id));
+                    setDialuxSubordinateIds(Array.from(new Set(
+                        subs.flatMap(u => [u.ReferenceID, u._id, u.id])
+                            .filter(value => value !== null && value !== undefined && String(value).trim())
+                            .map(String),
+                    )));
                 }
             })
             .catch(console.error);
@@ -157,7 +185,56 @@ function MessagesContent() {
         const hasGlobalAccess = userDept === "IT" || userDept === "ENGINEERING" || isManager || userRole === "LEADER" || userRole === "SUPER ADMIN";
         const isTSM = userRole === "TSM";
 
+        const mergeRequests = (collectionId: string, current: any[]) => {
+            setAllRequests(prev => {
+                const others = prev.filter(p => p.sourceCollection !== collectionId);
+                const merged = [...others, ...current].sort((a, b) => b.sortKey - a.sortKey);
+                return merged;
+            });
+        };
+
         const unsubscribes = COLLECTIONS.map(coll => {
+            if (coll.id === "dialux_requests") {
+                if (!canAccessDialux) {
+                    mergeRequests(coll.id, []);
+                    return () => {};
+                }
+
+                const ownerIds = Array.from(new Set([userReferenceId, userId].filter(Boolean) as string[]));
+                const teamOwnerIds = Array.from(new Set([...ownerIds, ...dialuxSubordinateIds]));
+                const createdByIds = hasGlobalAccess
+                    ? undefined
+                    : isTSM && dialuxSubordinateIds.length > 0
+                        ? teamOwnerIds
+                        : ownerIds;
+
+                return subscribeToDialuxRequests(
+                    {
+                        createdByIds,
+                        columns: "id,client_name,project_name,status,priority,created_by,created_at,updated_at,messages",
+                    },
+                    (rows) => {
+                        const current = rows.map(row => {
+                            const unreadCount = countDialuxUnreadMessages(row.messages, userId);
+                            const lastMessageTime = getDialuxLastMessageTime(row.messages);
+                            const sortDate = lastMessageTime || row.updatedAt || row.createdAt;
+
+                            return {
+                                ...row,
+                                shortId: row.id.slice(-6).toUpperCase(),
+                                client: row.clientName,
+                                sourceCollection: coll.id,
+                                unreadCount,
+                                sortKey: getDialuxTimestampMillis(sortDate),
+                                lastUpdated: sortDate,
+                            };
+                        });
+                        mergeRequests(coll.id, current);
+                    },
+                    (error) => console.error("Failed to load Dialux message clusters:", error),
+                );
+            }
+
             // Build a filtered query for non-admin users to avoid downloading entire collections
             let q;
             if (hasGlobalAccess) {
@@ -170,8 +247,6 @@ function MessagesContent() {
             }
 
             return onSnapshot(q, (snapshot: any) => {
-                setAllRequests(prev => {
-                    const others = prev.filter(p => p.sourceCollection !== coll.id);
                     let current = snapshot.docs.map((d: any) => {
                         const data = d.data();
                         const unreadCount = (data.messages || []).filter((m: any) => 
@@ -195,16 +270,14 @@ function MessagesContent() {
                         };
                     });
 
-                    const merged = [...others, ...current].sort((a, b) => b.sortKey - a.sortKey);
-                    return merged;
-                });
+                    mergeRequests(coll.id, current);
             });
         });
 
         return () => unsubscribes.forEach(unsub => unsub());
     // NOTE: `selectedRequest` intentionally excluded — selecting a conversation must NOT
     // recreate all listeners. `initialId` is also excluded for the same reason.
-    }, [userId, userRole, userDept, subordinateIds]);
+    }, [userId, userReferenceId, userRole, userDept, subordinateIds, dialuxSubordinateIds, canAccessDialux]);
 
     // Auto-select the request from URL param once data is loaded
     useEffect(() => {
@@ -267,7 +340,7 @@ function MessagesContent() {
         allRequests.find(r => r.id === selectedRequest?.id),
     [allRequests, selectedRequest]);
 
-    const activeCategory = COLLECTIONS.find(c => c.id === activeData?.sourceCollection);
+    const activeCategory = visibleCollections.find(c => c.id === activeData?.sourceCollection);
 
     return (
         <div className="flex flex-1 w-full overflow-hidden bg-white h-[calc(100vh-4rem)] isolate">
@@ -327,7 +400,7 @@ function MessagesContent() {
                             <Sparkles size={12}/> Unread
                         </button>
                         <div className="w-px h-6 bg-slate-200 mx-1 self-center shrink-0" />
-                        {COLLECTIONS.map((coll) => (
+                        {visibleCollections.map((coll) => (
                             <button
                                 key={coll.id}
                                 onClick={() => setFilterCategory(coll.id)}
@@ -481,7 +554,7 @@ function MessagesContent() {
                                 </p>
 
                                 <div className="grid grid-cols-2 gap-3 max-w-sm mx-auto">
-                                    {COLLECTIONS.map(coll => (
+                                    {visibleCollections.map(coll => (
                                         <div 
                                             key={coll.id}
                                             className="p-4 rounded-[24px] bg-white border border-slate-100 shadow-sm hover:shadow-md transition-all group cursor-pointer text-left"

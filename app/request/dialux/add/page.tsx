@@ -16,12 +16,10 @@ import { PageHeader } from "@/components/page-header";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { sendNotificationToHierarchy, NotificationTemplates } from "@/lib/notification-service";
+import { createDialuxRequest } from "@/lib/dialux-supabase";
+import ProtectedPageWrapper from "@/components/protected-page-wrapper";
 
-// Database
-import { db } from "@/lib/firebase";
-import { collection, addDoc, serverTimestamp, onSnapshot, query, orderBy, limit } from "firebase/firestore";
-
-export default function DialuxRequestWizard() {
+function DialuxRequestWizardContent() {
   const router = useRouter();
   const [currentStep, setCurrentStep] = useState(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -148,6 +146,13 @@ export default function DialuxRequestWizard() {
     const toastId = toast.loading("Syncing with engiconnect...");
 
     try {
+      if (!userId) throw new Error("Unable to identify your account.");
+      const profileResponse = await fetch(`/api/user?id=${encodeURIComponent(userId)}`);
+      if (!profileResponse.ok) throw new Error("Unable to load your account details.");
+      const profile = await profileResponse.json();
+      const referenceId = String(profile.ReferenceID ?? "").trim();
+      if (!referenceId) throw new Error("Your account is missing a Reference ID.");
+
       const allFiles = [...plottingFiles, ...refPhotos];
       let uploadedUrls: string[] = [];
 
@@ -162,12 +167,10 @@ export default function DialuxRequestWizard() {
         }
       }
 
-      await addDoc(collection(db, "dialux_requests"), {
+      await createDialuxRequest({
         ...formData,
         attachments: uploadedUrls,
-        status: "PENDING",
-        createdAt: serverTimestamp(),
-        createdBy: userId,
+        createdByReferenceId: referenceId,
       });
 
       toast.success("Request submitted successfully!", { id: toastId });
@@ -444,5 +447,13 @@ export default function DialuxRequestWizard() {
         </div> */}
       </main>
     </div>
+  );
+}
+
+export default function DialuxRequestWizard() {
+  return (
+    <ProtectedPageWrapper>
+      <DialuxRequestWizardContent />
+    </ProtectedPageWrapper>
   );
 }

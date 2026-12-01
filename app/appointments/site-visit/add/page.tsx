@@ -69,6 +69,8 @@ import {
 // CUSTOM COMPONENTS
 import { PageHeader } from "@/components/page-header"
 
+const PPE_OPTIONS = ["Hard Hat", "Safety Shoes", "Vest", "N/A"]
+
 export default function SalesAddAppointmentPage() {
   const router = useRouter()
   const [userId, setUserId] = React.useState<string>("")
@@ -105,6 +107,15 @@ export default function SalesAddAppointmentPage() {
 
   const toggleItem = (list: string[], setList: React.Dispatch<React.SetStateAction<string[]>>, value: string) => {
     setList(list.includes(value) ? list.filter(i => i !== value) : [...list, value]);
+  };
+
+  const togglePpe = (value: string) => {
+    setPpe((current) => {
+      if (value === "N/A") return current.includes(value) ? [] : [value];
+      return current.includes(value)
+        ? current.filter((item) => item !== value)
+        : [...current.filter((item) => item !== "N/A"), value];
+    });
   };
 
   // 1. SYNC PROTOCOL OPTIONS FROM SUPABASE
@@ -168,7 +179,8 @@ export default function SalesAddAppointmentPage() {
   const isOthersValid = isOthersSelected ? otherText.trim().length > 0 : true
   
   // LOGIC: Enable transition only when context is recovered and criteria met
-  const canSubmit = isHydrated && selectedTypes.length > 0 && isOthersValid
+  const canContinueAssistance = isHydrated && selectedTypes.length > 0 && isOthersValid
+  const canContinueSafety = ppe.length > 0
 
   return (
     <TooltipProvider delayDuration={200}>
@@ -204,9 +216,14 @@ export default function SalesAddAppointmentPage() {
             ].map((step) => (
               <button 
                 key={step.id} 
-                onClick={() => isHydrated && setCurrentStep(step.id)}
+                disabled={
+                  !isHydrated ||
+                  (step.id > 1 && !canContinueAssistance) ||
+                  (step.id > 2 && !canContinueSafety)
+                }
+                onClick={() => setCurrentStep(step.id)}
                 className={cn(
-                  "flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all whitespace-nowrap active:scale-95",
+                  "flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all whitespace-nowrap active:scale-95 disabled:cursor-not-allowed disabled:opacity-40",
                   currentStep === step.id 
                     ? "bg-zinc-900 text-white shadow-sm" 
                     : "text-zinc-400 hover:bg-zinc-50"
@@ -364,25 +381,28 @@ export default function SalesAddAppointmentPage() {
                     <ShieldCheck size={14} />
                   </div>
                   <div>
-                    <h3 className="text-[11px] font-black text-zinc-900 uppercase tracking-tight leading-none">Safety</h3>
+                    <h3 className="text-[11px] font-black text-zinc-900 uppercase tracking-tight leading-none">Safety *</h3>
                     <p className="text-[8px] font-bold text-zinc-400 uppercase tracking-widest mt-0.5">
-                      PPE selection.
+                      Select PPE or N/A.
                     </p>
                   </div>
                 </div>
 
                 <div className="p-4 bg-white border border-zinc-100 rounded-xl shadow-sm">
                   <Label className="text-[8px] font-black uppercase text-zinc-400 tracking-widest flex items-center gap-2 mb-2">
-                    <HardHat size={10} /> PPE Required
+                    <HardHat size={10} /> PPE Required *
                   </Label>
                   <div className="grid grid-cols-2 gap-1.5">
-                    {["Hard Hat", "Safety Shoes", "Vest"].map(item => (
+                    {PPE_OPTIONS.map(item => (
                       <div key={item} className="flex items-center gap-2 p-2 rounded-lg bg-zinc-50/50 border border-transparent hover:border-zinc-100 transition-all cursor-pointer">
-                        <Checkbox id={`ppe-${item}`} checked={ppe.includes(item)} onCheckedChange={() => toggleItem(ppe, setPpe, item)} className="size-3.5" />
+                        <Checkbox id={`ppe-${item}`} checked={ppe.includes(item)} onCheckedChange={() => togglePpe(item)} className="size-3.5" />
                         <label htmlFor={`ppe-${item}`} className="text-[9px] font-bold text-zinc-600 uppercase cursor-pointer flex-1">{item}</label>
                       </div>
                     ))}
                   </div>
+                  {ppe.length === 0 && (
+                    <p role="status" className="mt-2 text-[8px] font-bold uppercase text-amber-700">Required: choose PPE or N/A.</p>
+                  )}
                 </div>
               </div>
             )}
@@ -433,10 +453,10 @@ export default function SalesAddAppointmentPage() {
           {currentStep < 3 ? (
             <Button 
               onClick={() => setCurrentStep(prev => prev + 1)}
-              disabled={!canSubmit}
+              disabled={!canContinueAssistance || (currentStep === 2 && !canContinueSafety)}
               className={cn(
                 "flex-1 md:w-auto h-10 px-8 rounded-full font-black uppercase text-[9px] tracking-[0.15em] flex items-center justify-center gap-3 shadow-xl transition-all active:scale-[0.95]", 
-                canSubmit 
+                canContinueAssistance && (currentStep === 2 ? canContinueSafety : true)
                   ? "bg-zinc-900 text-white hover:bg-zinc-800 hover:scale-105" 
                   : "bg-zinc-200 text-zinc-400 cursor-not-allowed shadow-none"
               )}
@@ -447,10 +467,10 @@ export default function SalesAddAppointmentPage() {
           ) : (
             <Button 
               onClick={() => router.push("/appointments/site-visit/add/schedule")}
-              disabled={!canSubmit}
+              disabled={!canContinueAssistance || !canContinueSafety}
               className={cn(
                 "flex-1 md:w-auto h-10 px-8 rounded-full font-black uppercase text-[9px] tracking-[0.15em] flex items-center justify-center gap-3 shadow-xl transition-all active:scale-[0.95]", 
-                canSubmit 
+                canContinueAssistance && canContinueSafety
                   ? "bg-emerald-600 text-white hover:bg-emerald-500 hover:scale-105 shadow-emerald-200" 
                   : "bg-zinc-200 text-zinc-400 cursor-not-allowed shadow-none"
               )}

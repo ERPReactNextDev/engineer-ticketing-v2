@@ -1,10 +1,11 @@
 import { NextApiRequest, NextApiResponse } from "next";
-import { fetchUserById } from "@/lib/ModuleGlobal/supabase";
+import { fetchUserById, getSupabaseClient } from "@/lib/ModuleGlobal/supabase";
 import { fetchRolePermission } from "@/lib/ModuleGlobal/supabase";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const { method } = req;
   const { userId } = req.query;
+  const requiredService = req.query.service;
 
   if (method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -16,7 +17,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   try {
     // Fetch user from Supabase
-    const user = await fetchUserById(userId);
+    let user = await fetchUserById(userId);
+    if (!user) {
+      const { data, error } = await getSupabaseClient()
+        .from("users")
+        .select("*")
+        .eq("ReferenceID", userId)
+        .maybeSingle();
+      if (error) throw error;
+      user = data;
+    }
     if (!user) {
       return res.status(404).json({ error: "User not found" });
     }
@@ -30,11 +40,18 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       });
     }
 
-    const userDept = user.Department?.toUpperCase() || "";
-    const userRole = user.engiconnect_role?.toUpperCase() || user.Role?.toUpperCase() || "GUEST";
+    const userDept = String(user.Department || user.department || "").trim().toUpperCase();
+    const primaryRole = String(user.engiconnect_role || user.Role || user.role || "GUEST").trim().toUpperCase();
+    const position = String(user.Position || user.position || "").trim().toUpperCase();
+    const permissionRole = requiredService === "dialux" &&
+      (userDept === "SALES" || userDept === "ADMIN") &&
+      position &&
+      !position.includes("MEMBER")
+        ? position
+        : primaryRole;
+    const userRole = permissionRole;
 
-    // IT and PROCUREMENT departments bypass role checking
-    if (userDept === "IT" || userDept === "PROCUREMENT") {
+    if (requiredService !== "dialux" && (userDept === "IT" || userDept === "PROCUREMENT")) {
       return res.status(200).json({
         hasAccess: true,
         isDashboardAllowed: true,
@@ -43,10 +60,36 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       });
     }
 
-    // Check role_permissions
     const docId = `${userDept}_${userRole}`;
     const rolePermission = await fetchRolePermission(docId);
 
+    if (requiredService === "dialux") {
+      let services: Record<string, unknown> = {};
+      const rawServices = rolePermission?.services;
+      if (typeof rawServices === "string") {
+        try {
+          const parsed: unknown = JSON.parse(rawServices);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            services = parsed as Record<string, unknown>;
+          }
+        } catch {
+          services = {};
+        }
+      } else if (rawServices && typeof rawServices === "object" && !Array.isArray(rawServices)) {
+        services = rawServices as Record<string, unknown>;
+      }
+
+      const hasAccess = services.dialux === true;
+      return res.status(200).json({
+        hasAccess,
+        isDashboardAllowed: rolePermission?.is_dashboard_allowed !== false,
+        permissions: rolePermission,
+        services,
+        bypass: false,
+      });
+    }
+
+    // Check role_permissions
     if (rolePermission) {
       // Parse services if it's a string
       let services = rolePermission.services;

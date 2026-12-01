@@ -111,7 +111,7 @@ export default function MyPage() {
 | `appointments` | Site visits | `status`, `submittedBy`, `scheduledDate`, `messages[]` |
 | `job_requests` | Job orders | `status`, `submittedBy`, `assignedTo`, `messages[]` |
 | `shop_drawing_requests` | Shop drawings | `status`, `department: "ENGINEERING"`, `messages[]` |
-| `dialux_requests` | DIAlux simulations | `status`, `submittedBy`, `messages[]` |
+| Supabase `dialux_request` | DIALux simulations | `status`, `created_by`, `messages[]` |
 | `testing_tracker` | Testing items | `targetDate`, `releaseDate`, `assignedTo` |
 | `other_requests` | Misc requests | `status`, `submittedBy`, `messages[]` |
 | `spf_creations` | SPF products | `status`, `submittedBy`, `messages[]` |

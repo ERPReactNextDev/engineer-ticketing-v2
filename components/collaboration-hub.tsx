@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SeenByDialog } from "@/components/seen-by-dialog";
+import { isVisibleChatMessage } from "@/lib/chat-message-visibility";
 import {
   getJobRequestChatMessages,
   getJobRequestSupabaseClient,
@@ -26,6 +27,12 @@ import {
   parseSiteVisitChatMessages,
   saveSiteVisitChatMessages,
 } from "@/lib/appointment-supabase";
+import {
+  getDialuxChatMessages,
+  getDialuxSupabaseClient,
+  parseDialuxChatMessages,
+  saveDialuxChatMessages,
+} from "@/lib/dialux-supabase";
 
 const EngiConnectLogo = () => (
   <div className="flex items-center justify-center size-9 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-xl shadow-lg rotate-3">
@@ -84,6 +91,30 @@ function isChatMessage(value: unknown): value is Message {
     && typeof message.time === "string";
 }
 
+function parseSupabaseChatMessages(collectionName: string, value: unknown): Message[] {
+  const parsed = collectionName === "job_requests"
+    ? parseJobRequestChatMessages(value)
+    : collectionName === "appointments"
+      ? parseSiteVisitChatMessages(value)
+      : parseDialuxChatMessages(value);
+  return parsed.filter(isChatMessage);
+}
+
+async function getSupabaseChatMessages(collectionName: string, id: string): Promise<Message[]> {
+  const messages = collectionName === "job_requests"
+    ? await getJobRequestChatMessages(id)
+    : collectionName === "appointments"
+      ? await getSiteVisitChatMessages(id)
+      : await getDialuxChatMessages(id);
+  return messages.filter(isChatMessage);
+}
+
+async function saveSupabaseChatMessages(collectionName: string, id: string, messages: Message[]): Promise<void> {
+  if (collectionName === "job_requests") return saveJobRequestChatMessages(id, messages);
+  if (collectionName === "appointments") return saveSiteVisitChatMessages(id, messages);
+  return saveDialuxChatMessages(id, messages);
+}
+
 export function CollaborationHub({
   requestId,
   spfNumber,
@@ -99,8 +130,9 @@ export function CollaborationHub({
 }: CollaborationHubProps) {
   const isSupabaseJobRequest = collectionName === "job_requests";
   const isSupabaseAppointment = collectionName === "appointments";
-  const isSupabaseChat = isSupabaseJobRequest || isSupabaseAppointment;
-  const effectiveDocId = isSupabaseAppointment ? requestId : spfNumber;
+  const isSupabaseDialux = collectionName === "dialux_requests";
+  const isSupabaseChat = isSupabaseJobRequest || isSupabaseAppointment || isSupabaseDialux;
+  const effectiveDocId = isSupabaseAppointment || isSupabaseDialux ? requestId : spfNumber;
   
   // Debug logging
   React.useEffect(() => {
@@ -131,6 +163,8 @@ export function CollaborationHub({
       ? parseJobRequestChatMessages(messages).filter(isChatMessage)
       : isSupabaseAppointment
         ? parseSiteVisitChatMessages(messages).filter(isChatMessage)
+        : isSupabaseDialux
+          ? parseDialuxChatMessages(messages).filter(isChatMessage)
         : messages
   ));
   const [isRealtimeConnected, setIsRealtimeConnected] = useState(false);
@@ -177,10 +211,8 @@ export function CollaborationHub({
 
       const loadMessages = async () => {
         try {
-          const storedMessages = isSupabaseJobRequest
-            ? await getJobRequestChatMessages(effectiveDocId)
-            : await getSiteVisitChatMessages(effectiveDocId);
-          if (active) setLocalMessages(storedMessages.filter(isChatMessage));
+          const storedMessages = await getSupabaseChatMessages(collectionName, effectiveDocId);
+          if (active) setLocalMessages(storedMessages);
         } catch (error) {
           console.error("Error loading Supabase chat messages:", error);
           if (active) toast.error("Unable to load chat messages.");
@@ -194,7 +226,9 @@ export function CollaborationHub({
 
       const supabase = isSupabaseJobRequest
         ? getJobRequestSupabaseClient()
-        : getAppointmentSupabaseClient();
+        : isSupabaseAppointment
+          ? getAppointmentSupabaseClient()
+          : getDialuxSupabaseClient();
       if (!supabase) {
         console.error("Supabase chat is not configured.");
         startFallbackPolling();
@@ -207,22 +241,20 @@ export function CollaborationHub({
 
       void loadMessages();
       const channel = supabase
-        .channel(`${isSupabaseJobRequest ? "job-request" : "site-visit"}-chat-${effectiveDocId}`)
+        .channel(`${isSupabaseJobRequest ? "job-request" : isSupabaseAppointment ? "site-visit" : "dialux"}-chat-${effectiveDocId}`)
         .on(
           "postgres_changes",
           {
             event: "UPDATE",
             schema: "public",
-            table: isSupabaseJobRequest ? "job_requests" : "appointments",
+            table: isSupabaseJobRequest ? "job_requests" : isSupabaseAppointment ? "appointments" : "dialux_request",
             filter: `id=eq.${effectiveDocId}`,
           },
           (payload) => {
             if (!active) return;
             try {
               const updated = (payload.new as { messages?: unknown }).messages;
-              const parsedMessages = isSupabaseJobRequest
-                ? parseJobRequestChatMessages(updated)
-                : parseSiteVisitChatMessages(updated);
+              const parsedMessages = parseSupabaseChatMessages(collectionName, updated);
               setLocalMessages(parsedMessages.filter(isChatMessage));
             } catch (error) {
               console.error("Error reading updated Supabase chat messages:", error);
@@ -248,7 +280,7 @@ export function CollaborationHub({
           }
         });
 
-      if (isSupabaseAppointment) startFallbackPolling();
+      if (isSupabaseAppointment || isSupabaseDialux) startFallbackPolling();
 
       return () => {
         active = false;
@@ -273,7 +305,7 @@ export function CollaborationHub({
     });
 
     return () => unsubscribe();
-  }, [effectiveDocId, collectionName, isSupabaseChat, isSupabaseJobRequest, isSupabaseAppointment]);
+  }, [effectiveDocId, collectionName, isSupabaseChat, isSupabaseJobRequest, isSupabaseAppointment, isSupabaseDialux]);
 
   // Update localMessages when prop messages change (for initial load)
   useEffect(() => {
@@ -302,11 +334,7 @@ export function CollaborationHub({
                 seenBy: [currentUserId],
               },
             ];
-            if (isSupabaseJobRequest) {
-              await saveJobRequestChatMessages(effectiveDocId, updatedMessages);
-            } else {
-              await saveSiteVisitChatMessages(effectiveDocId, updatedMessages);
-            }
+            await saveSupabaseChatMessages(collectionName, effectiveDocId, updatedMessages);
             setLocalMessages(updatedMessages);
             return;
           }
@@ -328,7 +356,7 @@ export function CollaborationHub({
       injectSystemMessage();
     }
     prevStatus.current = status;
-  }, [status, effectiveDocId, collectionName, currentUserId, isSupabaseChat, isSupabaseJobRequest, localMessages]);
+  }, [status, effectiveDocId, collectionName, currentUserId, isSupabaseChat, localMessages]);
 
   // FEATURE: MARK MESSAGES AS SEEN
   useEffect(() => {
@@ -351,11 +379,7 @@ export function CollaborationHub({
               return msg;
             });
             if (isSupabaseChat) {
-              if (isSupabaseJobRequest) {
-                await saveJobRequestChatMessages(effectiveDocId, updatedMessages);
-              } else {
-                await saveSiteVisitChatMessages(effectiveDocId, updatedMessages);
-              }
+              await saveSupabaseChatMessages(collectionName, effectiveDocId, updatedMessages);
             } else {
               const docRef = doc(dbCollab, collectionName, effectiveDocId);
               await updateDoc(docRef, { messages: updatedMessages });
@@ -367,7 +391,7 @@ export function CollaborationHub({
       };
       markAsSeen();
     }
-  }, [isOpen, localMessages, currentUserId, effectiveDocId, collectionName, userDepartment, isSupabaseChat, isSupabaseJobRequest]);
+  }, [isOpen, localMessages, currentUserId, effectiveDocId, collectionName, userDepartment, isSupabaseChat]);
 
   // FEATURE: FETCH USER NAMES FOR SEEN BY - Only fetch missing users, use memoization
   useEffect(() => {
@@ -417,13 +441,14 @@ export function CollaborationHub({
 
   const unreadCount = useMemo(() => {
     return localMessages.filter(msg =>
+      isVisibleChatMessage(msg) &&
       msg.senderId !== currentUserId &&
       !msg.seenBy?.includes(currentUserId)
     ).length;
   }, [localMessages, currentUserId]);
 
   const firstUnreadIndex = useMemo(() => {
-    return localMessages.findIndex(msg =>
+    return localMessages.filter(isVisibleChatMessage).findIndex(msg =>
       msg.senderId !== currentUserId && !msg.seenBy?.includes(currentUserId)
     );
   }, [localMessages, currentUserId]);
@@ -445,7 +470,9 @@ export function CollaborationHub({
   };
 
   const filteredMessages = useMemo(() => {
-    const visibleMessages = localMessages.filter(canSeePrivateMessage);
+    const visibleMessages = localMessages.filter(
+      (message) => isVisibleChatMessage(message) && canSeePrivateMessage(message)
+    );
     if (!searchQuery) return visibleMessages;
     return visibleMessages.filter(m => m.text?.toLowerCase().includes(searchQuery.toLowerCase()));
   }, [localMessages, searchQuery, currentUserId, userDepartment]);
@@ -544,11 +571,7 @@ export function CollaborationHub({
         const updatedMessages = [...localMessages, newMessage];
         setLocalMessages(updatedMessages);
         try {
-          if (isSupabaseJobRequest) {
-            await saveJobRequestChatMessages(effectiveDocId, updatedMessages);
-          } else {
-            await saveSiteVisitChatMessages(effectiveDocId, updatedMessages);
-          }
+          await saveSupabaseChatMessages(collectionName, effectiveDocId, updatedMessages);
         } catch (error) {
           setLocalMessages((current) => current.filter((message) => message.id !== newMessage.id));
           throw error;
@@ -602,11 +625,7 @@ export function CollaborationHub({
         return m;
       });
       if (isSupabaseChat) {
-        if (isSupabaseJobRequest) {
-          await saveJobRequestChatMessages(effectiveDocId, updatedMessages);
-        } else {
-          await saveSiteVisitChatMessages(effectiveDocId, updatedMessages);
-        }
+        await saveSupabaseChatMessages(collectionName, effectiveDocId, updatedMessages);
       } else {
         const docRef = doc(dbCollab, collectionName, effectiveDocId);
         await updateDoc(docRef, { messages: updatedMessages });
@@ -624,11 +643,7 @@ export function CollaborationHub({
         m.id === msgId ? { ...m, isResolved: !m.isResolved } : m
       );
       if (isSupabaseChat) {
-        if (isSupabaseJobRequest) {
-          await saveJobRequestChatMessages(effectiveDocId, updatedMessages);
-        } else {
-          await saveSiteVisitChatMessages(effectiveDocId, updatedMessages);
-        }
+        await saveSupabaseChatMessages(collectionName, effectiveDocId, updatedMessages);
       } else {
         const docRef = doc(dbCollab, collectionName, effectiveDocId);
         await updateDoc(docRef, { messages: updatedMessages });

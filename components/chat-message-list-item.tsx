@@ -2,6 +2,7 @@ import React from 'react';
 import { cn } from '@/lib/utils';
 import { formatRelativeTime } from '@/lib/time';
 import { Hash, Activity } from 'lucide-react';
+import { isVisibleChatMessage } from '@/lib/chat-message-visibility';
 
 interface ChatMessageListItemProps {
     id: string;
@@ -56,7 +57,8 @@ const ChatMessageListItem: React.FC<ChatMessageListItemProps> = ({
     onTogglePin,
     userId
 }) => {
-    const lastMsg = messages && messages.length > 0 ? messages[messages.length - 1] : null;
+    const visibleMessages = messages?.filter(isVisibleChatMessage) ?? [];
+    const lastMsg = visibleMessages[visibleMessages.length - 1] ?? null;
     const statusInfo = getStatusInfo(status);
 
     return (

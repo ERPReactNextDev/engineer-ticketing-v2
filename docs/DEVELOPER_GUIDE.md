@@ -46,7 +46,7 @@ DSI Connect is a full-stack internal enterprise platform for Disruptive Solution
 **Key design decisions:**
 - **Dual database**: MongoDB stores user/staff records (HR data); Firebase Firestore handles all real-time operational data (requests, messages, assignments)
 - **Client-side auth**: Sessions are stored in `localStorage` — no server-side session cookies. This is intentional for PWA offline support
-- **Role permissions in Firestore**: The `role_permissions` collection drives what each department+role combination can see and do, making it configurable without code changes
+- **Role permissions in Supabase**: The `role_permissions` table drives service access by department and role. DIALux access requires `services.dialux === true`.
 
 ---
 
@@ -498,19 +498,37 @@ Technical drawing requests.
 }
 ```
 
-### 8.5 `dialux_requests`
-DIAlux lighting simulation requests.
+### 8.5 Supabase `dialux_request`
+DIALux lighting simulation requests. The `lib/dialux-supabase.ts` adapter maps the existing camelCase UI workflow to the table's snake_case columns.
 
 ```typescript
 {
-  status: "PENDING" | "IN_PROGRESS" | "COMPLETED",
-  projectName: string,
-  client: string,
-  submittedBy: string,
+  id: string,
+  client_name: string,
+  project_name: string,
+  project_type: string,
+  project_type_other: string,
+  site_address: string,
+  fixture_details: string,
+  fixture_details_other: string,
+  lighting_requirement: string,
+  mounting_height: string,
+  preferred_lux: string,
+  other_instructions: string,
+  attachments: string[],
+  status: string,
+  priority: string,
+  processed_by: string,
+  created_by: string, // users.ReferenceID for new requests
+  assessment: object,
+  design_submission: object,
   messages: Message[],
-  createdAt: Timestamp,
+  created_at: string,
+  updated_at: string,
 }
 ```
+
+The table also has the workflow timestamp columns shown in `docs/DATA_MODELS.md`. Costing-specific fields remain nested in the `assessment` JSONB value to preserve the existing workflow.
 
 ### 8.6 `testing_tracker`
 Equipment testing and monitoring records.
@@ -555,8 +573,8 @@ SPF product creation requests.
 }
 ```
 
-### 8.9 `role_permissions`
-Permission configuration per department+role. Document ID = `{DEPT}_{ROLE}`.
+### 8.9 Supabase `role_permissions`
+Permission configuration per department+role. The `doc_id` is `{DEPT}_{ROLE}`.
 
 ```typescript
 // Example ID: "SALES_MEMBER" or "IT_SUPER ADMIN"
@@ -960,20 +978,15 @@ SUPER ADMIN
 ### 13.2 How Permissions Are Loaded
 
 ```typescript
-// In any component that needs permissions:
-useEffect(() => {
-  const dept = localStorage.getItem("userDepartment") || ""
-  const role = localStorage.getItem("userRole") || "MEMBER"
-  const docId = `${dept.toUpperCase()}_${role.toUpperCase()}`
-
-  const unsub = onSnapshot(collection(db, "role_permissions"), snap => {
-    const perms = snap.docs.find(d => d.id === docId)?.data()
-    if (perms) setPermissions(perms)
-  })
-
-  return () => unsub()
-}, [])
+// The API looks up the user and role_permissions row in Supabase.
+const response = await fetch(
+  `/api/permissions/check?userId=${encodeURIComponent(userId)}&service=dialux`,
+)
+const result = await response.json()
+const canAccessDialux = result.hasAccess === true && result.services?.dialux === true
 ```
+
+The DIALux route, request creation/detail pages, message cluster, and dashboard feeds use this strict service check. Missing or disabled `services.dialux` permission denies DIALux access, including for IT and Procurement roles.
 
 ### 13.3 Checking Permissions in Components
 

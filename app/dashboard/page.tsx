@@ -59,6 +59,7 @@ import { needsJobRequestAttention } from "@/lib/job-request-notifications";
 import { listJobRequests } from "@/lib/job-request-supabase";
 import { getAppointmentSupabaseClient } from "@/lib/appointment-supabase";
 import { needsSiteVisitAttention } from "@/lib/site-visit-notifications";
+import { subscribeToDialuxRequests } from "@/lib/dialux-supabase";
 
 /* ─────────────────────────────────────────────
    CUSTOM ICON
@@ -1072,7 +1073,7 @@ function EngiconnectDashboardContent() {
                 const isManager = primaryRole === "MANAGER" || primaryRole === "SALES HEAD" || (isSalesDept && (position === "MANAGER" || position === "SALES HEAD" || position.includes("GENERAL MANAGER"))) || (isAdminDept && position.includes("MANAGER"))
                 const isTSM = primaryRole === "TSM" || primaryRole === "TERRITORY SALES MANAGER" || (isSalesDept && position.includes("TERRITORY SALES MANAGER"))
                 const isTSA = isSalesDept && position.includes("TERRITORY SALES ASSOCIATE")
-                // Use full position name for Sales and Admin depts so permission lookup matches Firestore doc IDs
+                // Use the full position name so Supabase permission keys match.
                 // e.g. SALES_TERRITORY SALES ASSOCIATE, ADMIN_STAFF, ADMIN_MANAGER
                 const finalRole = isManager ? "MANAGER" : isTSM ? "TSM" : ((isSalesDept || isAdminDept) && position ? position : primaryRole)
                 const permissionRole = ((isSalesDept || isAdminDept) && position && !position.includes("MEMBER")) ? position : primaryRole
@@ -1391,15 +1392,24 @@ function EngiconnectDashboardContent() {
             setNotifications(prev => ({ ...prev, otherRequest: pending, unreadByService: { ...prev.unreadByService, others: unread } }))
         })
 
-        const dialuxQuery = hasGlobalAccess
-            ? query(collection(db, "dialux_requests"), where("status", "not-in", ["COMPLETED", "CANCELLED", "DONE", "CLOSED"]))
+        const dialuxOwnerIds = Array.from(new Set([
+            userDetails.ReferenceID,
+            userId,
+            ...subordinateReferenceIds,
+            ...subordinateIds,
+        ].filter(Boolean).map(String)))
+        const dialuxCreatedByIds = hasGlobalAccess
+            ? undefined
             : isTSM
-                ? query(collection(db, "dialux_requests"), where("submittedBy", "in", [userId, ...subordinateIds.slice(0, 9)]))
-                : query(collection(db, "dialux_requests"), where("submittedBy", "==", userId))
+                ? dialuxOwnerIds
+                : Array.from(new Set([userDetails.ReferenceID, userId].filter(Boolean).map(String)))
 
-        const unsubDialux = onSnapshot(dialuxQuery, snap => {
-            let docs = snap.docs.map((d: any) => ({ id: d.id, ...d.data() }))
-            docs = docs.map((d: any) => ({ ...d, submittedBy: d.submittedBy || d.createdBy || d.userId }))
+        const unsubDialux = perms?.services?.dialux === true ? subscribeToDialuxRequests(
+            {
+                createdByIds: dialuxCreatedByIds,
+                columns: "id,status,created_by,messages,assessment,project_name,client_name,priority,created_at,updated_at,design_submission",
+            },
+            (docs) => {
             const isEngineering = userDept === "ENGINEERING" || userDept === "IT"; const isSales = userDept === "SALES"; const isManager = ["SUPER ADMIN", "MANAGER", "LEADER"].includes(userRole)
             const pending = docs.filter((d: any) => {
                 const status = (d.status || "").toUpperCase(); if (["COMPLETED", "CANCELLED", "DONE", "CLOSED"].includes(status)) return false
@@ -1410,7 +1420,9 @@ function EngiconnectDashboardContent() {
             const completed = docs.filter((d: any) => (d.status || "").toUpperCase() === "COMPLETED").length
             const unread = calculateUnread(docs, userId)
             setNotifications(prev => ({ ...prev, dialuxRequest: pending, dialuxCompleted: completed, unreadByService: { ...prev.unreadByService, dialux: unread } }))
-        })
+            },
+            (error) => console.error("Failed to load Dialux dashboard notifications:", error),
+        ) : () => {}
 
         // FIX: Filter testing_tracker server-side — only unreleased items
         const testingQuery = hasGlobalAccess
@@ -1459,7 +1471,7 @@ function EngiconnectDashboardContent() {
             supabase.removeChannel(ch)
             if (meetingRoomUnsub) meetingRoomUnsub()
         }
-    }, [userId, subordinateIds, userDept, userRole])
+    }, [userId, subordinateIds, subordinateReferenceIds, userDetails.ReferenceID, userDept, userRole, perms?.services?.dialux])
 
     useEffect(() => {
         const total = Object.values(notifications.unreadByService).reduce((a, b) => a + b, 0)
@@ -1510,6 +1522,31 @@ function EngiconnectDashboardContent() {
             docs.forEach(document => { const data = document.data(); activitiesMap.set(document.id, { id: document.id, type, ...data }) })
             publishActivities()
         }
+        const dialuxOwnerIds = Array.from(new Set([
+            userDetails.ReferenceID,
+            userId,
+            ...subordinateReferenceIds,
+            ...subordinateIds,
+        ].filter(Boolean).map(String)))
+        const dialuxActivityIds = hasGlobalAccess
+            ? undefined
+            : isTSM
+                ? dialuxOwnerIds
+                : Array.from(new Set([userDetails.ReferenceID, userId].filter(Boolean).map(String)))
+        const unsubDialux = perms?.services?.dialux === true ? subscribeToDialuxRequests(
+            {
+                createdByIds: dialuxActivityIds,
+                columns: "id,project_name,status,priority,created_at,created_by,client_name",
+                limit: 10,
+            },
+            (rows) => {
+                rows.forEach(row => {
+                    activitiesMap.set(row.id, { ...row, type: "DIAlux" })
+                })
+                publishActivities()
+            },
+            (error) => console.error("Failed to load Dialux activity feed:", error),
+        ) : () => {}
         const loadJobRequestActivity = async () => {
             try {
                 const rows = await listJobRequests()
@@ -1534,7 +1571,6 @@ function EngiconnectDashboardContent() {
                 console.error("Failed to load Job Request activity from Supabase:", error)
             }
         }
-        const unsubDialux = onSnapshot(makeActivityQuery("dialux_requests"), snap => updateActivity("DIAlux", snap.docs))
         const unsubShop = onSnapshot(makeActivityQuery("shop_drawing_requests"), snap => updateActivity("Shop", snap.docs))
         const unsubSite = onSnapshot(makeActivityQuery("appointments"), snap => updateActivity("Site Visit", snap.docs))
         const unsubTesting = onSnapshot(makeActivityQuery("testing_tracker"), snap => updateActivity("Testing", snap.docs))
@@ -1548,7 +1584,7 @@ function EngiconnectDashboardContent() {
             unsubSite()
             unsubTesting()
         }
-    }, [userId, userRole, userDept, subordinateIds])
+    }, [userId, userRole, userDept, subordinateIds, subordinateReferenceIds, userDetails.ReferenceID, perms?.services?.dialux])
 
     // FIX: Schedule data — reuse filtered queries, add limit to avoid full collection scans
     useEffect(() => {

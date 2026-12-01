@@ -66,6 +66,13 @@ import { SLATracker } from "@/components/sla-tracker"
 import { WorkloadBalancer } from "@/components/workload-balancer"
 import { TeamPerformance } from "@/components/team-performance"
 import { QuickActions } from "@/components/quick-actions"
+import {
+  getSiteVisitRevisionStatusCategory,
+  getSiteVisitWorkflowStatus,
+  isNewSiteVisitWorkflow,
+  LEGACY_SITE_VISIT_STATUSES,
+  NEW_SITE_VISIT_STATUSES,
+} from "@/lib/site-visit-workflow"
 
 /* ─────────────────────────────────────────────
    CONSTANTS
@@ -83,21 +90,101 @@ const STATUS_META: Record<string, { label: string; color: string; bg: string; bo
     label: "Request Acknowledge",
     color: "text-emerald-700", bg: "bg-emerald-50", border: "border-emerald-200", dot: "bg-emerald-500",
   },
+  CANCELLED: {
+    label: "Cancelled",
+    color: "text-red-700", bg: "bg-red-50", border: "border-red-200", dot: "bg-red-500",
+  },
+  "SITE VISIT CANCELLED": {
+    label: "Site Visit Cancelled",
+    color: "text-red-700", bg: "bg-red-50", border: "border-red-200", dot: "bg-red-500",
+  },
+  "SITE VISIT FORWARD TO TSM": {
+    label: "SITE VISIT FORWARD TO TSM",
+    color: "text-amber-700", bg: "bg-amber-50", border: "border-amber-200", dot: "bg-amber-400",
+  },
+  "SITE VISIT FORWARD TO SALES HEAD": {
+    label: "SITE VISIT FORWARD TO SALES HEAD",
+    color: "text-blue-700", bg: "bg-blue-50", border: "border-blue-200", dot: "bg-blue-500",
+  },
+  "SITE VISIT FORWARD TO ENGINEERING MANAGER": {
+    label: "SITE VISIT FORWARD TO ENGINEERING MANAGER",
+    color: "text-indigo-700", bg: "bg-indigo-50", border: "border-indigo-200", dot: "bg-indigo-500",
+  },
+  "SITE VISIT FORWARD TO CO-ENGINEERS": {
+    label: "SITE VISIT FORWARD TO CO-ENGINEERS",
+    color: "text-sky-700", bg: "bg-sky-50", border: "border-sky-200", dot: "bg-sky-500",
+  },
+  "SITE VISIT WAITING FOR RESULTS OF OTHER CO-ENGINEERS": {
+    label: "SITE VISIT WAITING FOR RESULTS OF OTHER CO-ENGINEERS",
+    color: "text-orange-700", bg: "bg-orange-50", border: "border-orange-200", dot: "bg-orange-500",
+  },
+  "SITE VISIT RESULT FORWARD TO ENGINEERING LEADER": {
+    label: "SITE VISIT RESULT FORWARD TO ENGINEERING LEADER",
+    color: "text-violet-700", bg: "bg-violet-50", border: "border-violet-200", dot: "bg-violet-500",
+  },
+  "SITE VISIT RESULT ACKNOWLEDGED BY ENGINEERING LEADER": {
+    label: "SITE VISIT RESULT ACKNOWLEDGED BY ENGINEERING LEADER",
+    color: "text-violet-700", bg: "bg-violet-50", border: "border-violet-200", dot: "bg-violet-500",
+  },
+  "SITE VISIT RESULT ACKNOWLEDGED BY ENGINEERING MANAGER": {
+    label: "SITE VISIT RESULT ACKNOWLEDGED BY ENGINEERING MANAGER",
+    color: "text-cyan-700", bg: "bg-cyan-50", border: "border-cyan-200", dot: "bg-cyan-500",
+  },
+  "SITE VISIT RESULT FORWARD TO SALES": {
+    label: "SITE VISIT RESULT FORWARD TO SALES",
+    color: "text-emerald-700", bg: "bg-emerald-50", border: "border-emerald-200", dot: "bg-emerald-500",
+  },
+  "REVISION REQUESTED": {
+    label: "REVISION REQUESTED",
+    color: "text-amber-700", bg: "bg-amber-50", border: "border-amber-200", dot: "bg-amber-500",
+  },
+  "REVISION ACCEPTED": {
+    label: "REVISION ACCEPTED",
+    color: "text-emerald-700", bg: "bg-emerald-50", border: "border-emerald-200", dot: "bg-emerald-500",
+  },
+  "REVISION REJECTED": {
+    label: "REVISION REJECTED",
+    color: "text-red-700", bg: "bg-red-50", border: "border-red-200", dot: "bg-red-500",
+  },
 }
 
-const FILTERS = [
-  { key: null,        label: "All Visits", icon: LayoutGrid,    variant: "default" },
-  { key: "PENDING",   label: "Pending",    icon: Clock,         variant: "warning" },
-  { key: "CONFIRMED", label: "Confirmed",  icon: ClipboardList, variant: "blue"    },
-  { key: "COMPLETED", label: "Completed",  icon: CheckCircle2,  variant: "emerald" },
-]
+const SALES_APPROVAL_HIDDEN_STATUSES = new Set(
+  NEW_SITE_VISIT_STATUSES.slice(
+    NEW_SITE_VISIT_STATUSES.indexOf("SITE VISIT FORWARD TO ENGINEERING MANAGER"),
+    NEW_SITE_VISIT_STATUSES.indexOf("SITE VISIT RESULT FORWARD TO SALES")
+  )
+)
+
+const WORKFLOW_FILTER_LABELS: Record<string, string> = {
+  PENDING: "Pending",
+  CONFIRMED: "Confirmed",
+  COMPLETED: "Completed",
+  CANCELLED: "Cancelled",
+  "SITE VISIT CANCELLED": "Site Visit Cancelled",
+  "SITE VISIT FORWARD TO TSM": "Forward to TSM",
+  "SITE VISIT FORWARD TO SALES HEAD": "Forward to Sales Head",
+  "SITE VISIT FORWARD TO ENGINEERING MANAGER": "Forward to Eng. Manager",
+  "SITE VISIT FORWARD TO CO-ENGINEERS": "Forward to Co-Engineers",
+  "SITE VISIT WAITING FOR RESULTS OF OTHER CO-ENGINEERS": "Waiting for Co-Engineers",
+  "SITE VISIT RESULT FORWARD TO ENGINEERING LEADER": "Sent to Engineering Leader",
+  "SITE VISIT RESULT ACKNOWLEDGED BY ENGINEERING LEADER": "Leader Acknowledged",
+  "SITE VISIT RESULT ACKNOWLEDGED BY ENGINEERING MANAGER": "Manager Acknowledged",
+  "SITE VISIT RESULT FORWARD TO SALES": "Result Sent to Sales",
+  "REVISION REQUESTED": "Revision Requested",
+  "REVISION ACCEPTED": "Revision Accepted",
+  "REVISION REJECTED": "Revision Rejected",
+}
 
 /* ─────────────────────────────────────────────
    HELPERS
 ───────────────────────────────────────────── */
 function getStatusMeta(status: string) {
   const s = (status || "").toUpperCase().trim()
-  return STATUS_META[s] || { label: status, color: "text-zinc-500", bg: "bg-zinc-50", border: "border-zinc-200", dot: "bg-zinc-300" }
+  const revisionCategory = getSiteVisitRevisionStatusCategory(s)
+  const meta = STATUS_META[revisionCategory || s]
+  return meta
+    ? { ...meta, ...(revisionCategory ? { label: s } : {}) }
+    : { label: status, color: "text-zinc-500", bg: "bg-zinc-50", border: "border-zinc-200", dot: "bg-zinc-300" }
 }
 
 function DashboardCard({ label, value, subValue, icon: Icon, colorClass, loading }: any) {
@@ -355,14 +442,14 @@ function RoleInsights({ user, visits, staffNames, setShowGuide, subordinateIds, 
 
   const next48Hours = visits.filter((v: any) => {
     const d = new Date(v.date)
-    return isWithinInterval(d, { start: new Date(), end: addDays(new Date(), 2) }) && v.status !== "COMPLETED"
+    return isWithinInterval(d, { start: new Date(), end: addDays(new Date(), 2) }) && v.workflowStatus !== "COMPLETED"
   })
 
-  const myPending = visits.filter((v: any) => v.status === "PENDING" && (v.submittedBy === user.id || v.submittedBy === user.refId))
-  const teamPending = visits.filter((v: any) => v.status === "PENDING" && (subordinateIds?.includes(v.submittedBy) || subordinateReferenceIds?.includes(v.submittedBy)))
+  const myPending = visits.filter((v: any) => v.workflowStatus === "PENDING" && (v.submittedBy === user.id || v.submittedBy === user.refId))
+  const teamPending = visits.filter((v: any) => v.workflowStatus === "PENDING" && (subordinateIds?.includes(v.submittedBy) || subordinateReferenceIds?.includes(v.submittedBy)))
 
   const completionRate = visits.length > 0 
-    ? (visits.filter((v: any) => v.status === "COMPLETED").length / visits.length) * 100 
+    ? (visits.filter((v: any) => v.workflowStatus === "COMPLETED").length / visits.length) * 100
     : 0
 
   return (
@@ -478,6 +565,7 @@ export default function SiteVisitListPage() {
   const [selectedMemberId, setSelectedMemberId] = React.useState<string | null>(null)
   const [isDataLoading, setIsDataLoading] = React.useState(true)
   const [selectedStatus, setSelectedStatus] = React.useState<string | null>(null)
+  const [workflowFilter, setWorkflowFilter] = React.useState<"old" | "new">("new")
   const [searchQuery, setSearchQuery] = React.useState("")
   const [staffNames, setStaffNames] = React.useState<Record<string, string>>({})
   const [allStaff, setAllStaff] = React.useState<any[]>([])
@@ -548,8 +636,9 @@ export default function SiteVisitListPage() {
         
         const isTSA = isSalesDept && position.includes("TERRITORY SALES ASSOCIATE")
         
+        const isSalesManager = isSalesDept && firestoreRole === "MANAGER"
         const isManager = isSalesDept
-            ? (position.includes("SALES HEAD") || position.includes("MANAGER"))
+            ? (isSalesManager || position.includes("SALES HEAD") || position.includes("MANAGER"))
             : (firestoreRole === "MANAGER" || firestoreRole === "SALES HEAD")
         
         // Determine final role priority: Manager > TSM > TSA > Firestore Role
@@ -574,30 +663,14 @@ export default function SiteVisitListPage() {
           
           const clean = (n: string) => (n || "").replace(/,/g, "").replace(/\s+/g, " ").trim().toUpperCase()
           const myCleanName = clean(name)
-
           if (isTSM) {
-            // TSM can only see TSAs (MEMBER role) that have THIS TSM assigned
-            // Exclude other TSMs and users with empty TSM field
+            // TSMs only see users whose TSM field matches their ReferenceID.
             subs = allUsers.filter(u => {
-              // Skip if this user is also a TSM (prevent cross-visibility)
               const uRole = (u.Role || u.role || "MEMBER").toUpperCase()
               const uPosition = (u.Position || "").toUpperCase()
               if (uRole === "TSM" || uPosition.includes("TERRITORY SALES MANAGER")) return false
 
-              // Check if this user has the current TSM assigned to them
-              const uTSM = clean(u.TSM)
-              const uTSMName = clean(u.TSMName)
-              const uTSM_low = clean(u.tsm)
-              const uTSMName_low = clean(u.tsmName)
-              
-              // Must have a non-empty TSM field that matches current user
-              const hasTSMAssigned = (uTSM && uTSM === myCleanName) || 
-                                     (uTSM && uTSM === referenceId) ||
-                                     (uTSMName && uTSMName === myCleanName) || 
-                                     (uTSM_low && uTSM_low === myCleanName) ||
-                                     (uTSM_low && uTSM_low === referenceId) || 
-                                     (uTSMName_low && uTSMName_low === myCleanName)
-              return hasTSMAssigned
+              return clean(u.TSM) === clean(referenceId)
             })
           } else if (isManager) {
             // Manager can see all TSMs and TSAs under them
@@ -678,7 +751,9 @@ export default function SiteVisitListPage() {
     setIsDataLoading(true)
     const userDept = user.dept.toUpperCase();
     const userRole = user.role.toUpperCase();
-    const hasGlobalAccess = userDept === "IT" || userDept === "ENGINEERING" || ["SUPER ADMIN", "LEADER"].includes(userRole);
+    const hasGlobalAccess = userDept === "IT" || userDept === "ENGINEERING" ||
+      (userDept === "SALES" && userRole === "MANAGER") ||
+      ["SUPER ADMIN", "LEADER"].includes(userRole);
     const isTSM = userRole === "TSM" || userRole.includes("TERRITORY SALES MANAGER");
     const isManager = userRole === "MANAGER";
 
@@ -714,7 +789,7 @@ export default function SiteVisitListPage() {
 
       let liveData = (data || []).map((row: any) => {
         const data = normalizeAppointment(row)
-        const rawDate = data.appointmentDate?.toDate ? data.appointmentDate.toDate() : new Date(data.appointment_date || data.appointmentDate)
+        const visitStartDate = data.siteVisitStartDate || data.site_visit_start_date
         
         // Look up TSA in allStaff to get their details including TSM and Manager
         const tsaUser = allStaff.find(u => u._id === data.submittedBy || u.UserId === data.submittedBy || u.id === data.submittedBy || u.ReferenceID === data.submittedBy)
@@ -741,8 +816,9 @@ export default function SiteVisitListPage() {
           fullId: data.id,
           ...data,
           site: data.client || "Client Not Specified",
-          date: rawDate.toLocaleDateString('en-CA'), 
+          date: visitStartDate || "—",
           status: data.status?.toUpperCase() || "PENDING",
+          workflowStatus: getSiteVisitWorkflowStatus(data.status || "PENDING", data.site_visit_revision),
           tech: resolveSiteVisitPicNames(data.pic, allStaff),
           rawProtocols: data.protocols,
           type: resolveProtocolNames(data.protocols),
@@ -774,7 +850,11 @@ export default function SiteVisitListPage() {
         }
       }
       
-      setVisits(liveData)
+      const isSalesApprovalRole = user.dept === "SALES" &&
+        ["TSM", "MANAGER", "SALES HEAD"].includes(user.role)
+      setVisits(isSalesApprovalRole
+        ? liveData.filter((visit: any) => !SALES_APPROVAL_HIDDEN_STATUSES.has(visit.workflowStatus))
+        : liveData)
       setIsDataLoading(false)
     }
 
@@ -789,11 +869,23 @@ export default function SiteVisitListPage() {
     }
   }, [user, isUserLoading, subordinateIds, subordinateReferenceIds, allStaff])
 
+  const workflowVisits = React.useMemo(
+    () => visits.filter((visit: any) =>
+      isNewSiteVisitWorkflow(visit.updated_at ?? visit.updatedAt) === (workflowFilter === "new")
+    ),
+    [visits, workflowFilter]
+  )
+
   const filteredVisits = React.useMemo(() => {
-    return visits.filter((v: any) => {
+    return workflowVisits.filter((v: any) => {
       const s = `${v.site} ${v.id} ${v.tech} ${v.type} ${v.siteVisitNo || ""}`.toLowerCase()
       const matchesSearch = s.includes(searchQuery.toLowerCase())
-      const matchesStatus = selectedStatus ? v.status === selectedStatus : true
+      const revisionCategory = getSiteVisitRevisionStatusCategory(v.status)
+      const matchesStatus = selectedStatus
+        ? revisionCategory
+          ? revisionCategory === selectedStatus
+          : v.workflowStatus === selectedStatus
+        : true
       const selectedMember = subordinateDetails.find(sub => sub.id === selectedMemberId)
       const matchesMember = selectedMemberId
         ? v.submittedBy === selectedMemberId ||
@@ -802,7 +894,7 @@ export default function SiteVisitListPage() {
         : true
       return matchesSearch && matchesStatus && matchesMember
     })
-  }, [visits, searchQuery, selectedStatus, selectedMemberId, subordinateDetails])
+  }, [workflowVisits, searchQuery, selectedStatus, selectedMemberId, subordinateDetails])
 
   // Re-resolve protocol names when allProtocols is loaded/updated
   React.useEffect(() => {
@@ -824,11 +916,33 @@ export default function SiteVisitListPage() {
   const handleReset = () => { setSelectedStatus(null); setSelectedMemberId(null); setSearchQuery(""); setCurrentPage(1); }
 
   const counts = {
-    all: visits.length,
-    pending: visits.filter((v: any) => v.status === "PENDING").length,
-    confirmed: visits.filter((v: any) => v.status === "CONFIRMED").length,
-    completed: visits.filter((v: any) => v.status === "COMPLETED").length,
+    all: workflowVisits.length,
+    pending: workflowVisits.filter((v: any) => ["PENDING", "SITE VISIT FORWARD TO TSM"].includes(v.workflowStatus)).length,
+    confirmed: workflowVisits.filter((v: any) =>
+      ["CONFIRMED", "SITE VISIT FORWARD TO SALES HEAD", "SITE VISIT FORWARD TO ENGINEERING MANAGER",
+        "SITE VISIT FORWARD TO CO-ENGINEERS",
+      "SITE VISIT WAITING FOR RESULTS OF OTHER CO-ENGINEERS",
+        "SITE VISIT RESULT ACKNOWLEDGED BY ENGINEERING LEADER",
+        "SITE VISIT RESULT ACKNOWLEDGED BY ENGINEERING MANAGER"].includes(v.workflowStatus)
+    ).length,
+    completed: workflowVisits.filter((v: any) => ["COMPLETED", "SITE VISIT RESULT FORWARD TO SALES"].includes(v.workflowStatus)).length,
+    cancelled: workflowVisits.filter((v: any) =>
+      ["CANCELLED", "SITE VISIT CANCELLED"].includes(v.workflowStatus)
+    ).length,
   }
+  const oldWorkflowCount = visits.filter((visit: any) =>
+    !isNewSiteVisitWorkflow(visit.updated_at ?? visit.updatedAt)
+  ).length
+  const newWorkflowCount = visits.length - oldWorkflowCount
+  const statusFilters: { key: string; label: string }[] = [
+    ...(workflowFilter === "old" ? LEGACY_SITE_VISIT_STATUSES : NEW_SITE_VISIT_STATUSES).map((status) => ({
+      key: status,
+      label: WORKFLOW_FILTER_LABELS[status] || status,
+    })),
+    { key: "REVISION REQUESTED", label: WORKFLOW_FILTER_LABELS["REVISION REQUESTED"] },
+    { key: "REVISION ACCEPTED", label: WORKFLOW_FILTER_LABELS["REVISION ACCEPTED"] },
+    { key: "REVISION REJECTED", label: WORKFLOW_FILTER_LABELS["REVISION REJECTED"] },
+  ]
 
   return (
     <ProtectedPageWrapper>
@@ -985,8 +1099,8 @@ export default function SiteVisitListPage() {
             </section>
 
             {/* ── VIEW SWITCHER & FILTERS - Compact Header ── */}
-            <div className="sticky top-[56px] md:top-[64px] z-[45] flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-3 bg-white/80 backdrop-blur-md px-3 py-2 rounded-2xl border border-zinc-200/40 shadow-sm transition-all">
-              <div className="flex flex-wrap items-center gap-2 md:gap-4">
+            <div className="sticky top-[56px] md:top-[64px] z-[45] flex flex-col gap-3 bg-white/95 backdrop-blur-md p-3 md:p-4 rounded-2xl border border-zinc-200/60 shadow-md transition-all">
+              <div className="flex flex-wrap items-center justify-between gap-2 md:gap-4">
                 {/* View Tabs - Ultra Compact */}
                 <div className="flex p-1 bg-zinc-100 rounded-xl">
                   <button 
@@ -1009,26 +1123,31 @@ export default function SiteVisitListPage() {
                   </button>
                 </div>
 
+                <div className="flex items-center gap-1 rounded-xl bg-zinc-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => { setWorkflowFilter("old"); setSelectedStatus(null); setCurrentPage(1); }}
+                    className={cn(
+                      "rounded-lg px-3 py-1.5 text-[9px] font-black uppercase tracking-wider transition-all",
+                      workflowFilter === "old" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-400 hover:text-zinc-600"
+                    )}
+                  >
+                    Old Process ({oldWorkflowCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setWorkflowFilter("new"); setSelectedStatus(null); setCurrentPage(1); }}
+                    className={cn(
+                      "rounded-lg px-3 py-1.5 text-[9px] font-black uppercase tracking-wider transition-all",
+                      workflowFilter === "new" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-400 hover:text-zinc-600"
+                    )}
+                  >
+                    New Process ({newWorkflowCount})
+                  </button>
+                </div>
+
                 {/* Vertical Divider */}
                 <div className="h-6 w-px bg-zinc-200 hidden md:block" />
-
-                {/* Status Filters - Minimal */}
-                <div className="hidden lg:flex items-center gap-1">
-                  {FILTERS.map(f => (
-                    <button
-                      key={String(f.key)}
-                      onClick={() => { setSelectedStatus(f.key); setCurrentPage(1); }}
-                      className={cn(
-                        "px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all",
-                        selectedStatus === f.key 
-                          ? "bg-zinc-900 text-white shadow-sm" 
-                          : "text-zinc-400 hover:bg-zinc-50 hover:text-zinc-600"
-                      )}
-                    >
-                      {f.label} ({String(f.key === null ? counts.all : counts[f.key.toLowerCase() as keyof typeof counts])})
-                    </button>
-                  ))}
-                </div>
 
                 {/* Team Member Filter - For TSM/Managers */}
                 {subordinateDetails.length > 0 && (
@@ -1053,29 +1172,113 @@ export default function SiteVisitListPage() {
                 )}
               </div>
 
-              <div className="flex items-center gap-2 flex-1 w-full md:max-w-[320px]">
-                <div className="relative flex-1 group">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-3 text-zinc-300 group-focus-within:text-zinc-800 transition-colors" />
-                  <Input 
-                    placeholder="Quick Search..." 
-                    value={searchQuery}
-                    onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
-                    className="w-full pl-8 pr-8 h-8 rounded-lg bg-zinc-50 border-none outline-none focus:ring-1 focus:ring-zinc-900 transition-all text-[10px] font-bold"
-                  />
-                  {searchQuery && (
-                    <button onClick={() => setSearchQuery("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-300 hover:text-zinc-600">
-                      <XCircle className="size-3" />
-                    </button>
-                  )}
+              <section aria-labelledby="site-visit-workflow-filter-heading" className="space-y-2 rounded-xl border border-zinc-100 bg-zinc-50/60 p-2.5">
+                {/* Status Filters */}
+                <div className="flex flex-wrap items-center justify-between gap-1 px-1">
+                  <h2 id="site-visit-workflow-filter-heading" className="text-[9px] font-black uppercase tracking-widest text-zinc-500">
+                    Workflow Status
+                  </h2>
+                  <span className="text-[8px] font-bold uppercase tracking-wide text-zinc-400">
+                    {workflowFilter === "new" ? "New Process" : "Old Process"} · {workflowVisits.length} visits
+                  </span>
                 </div>
-                <Button 
-                  variant="outline" 
-                  onClick={handleReset} 
-                  className="h-8 w-8 rounded-lg bg-white border-zinc-200 hover:bg-zinc-50 flex items-center justify-center p-0 flex-shrink-0"
-                >
-                  <RotateCcw className="size-3 text-zinc-400" />
-                </Button>
-              </div>
+                <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+                  <button
+                    type="button"
+                    aria-pressed={selectedStatus === null}
+                    onClick={() => { setSelectedStatus(null); setCurrentPage(1); }}
+                    className={cn(
+                      "flex min-h-10 shrink-0 flex-col items-center justify-center rounded-lg px-5 py-2 text-center text-[9px] font-black uppercase tracking-wide transition-all lg:w-32",
+                      selectedStatus === null
+                        ? "bg-zinc-900 text-white shadow-sm"
+                        : "border border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-50"
+                    )}
+                  >
+                    <span>All Visits</span>
+                    <span>({counts.all})</span>
+                  </button>
+
+                  <div className="min-w-0 flex-1 overflow-x-auto pb-2">
+                    <div className={cn(
+                      "relative",
+                      workflowFilter === "new" ? "min-w-[920px]" : "min-w-[600px]"
+                    )}>
+                      <div
+                        aria-hidden="true"
+                        className="absolute top-[10px] z-0 h-0.5 bg-emerald-500"
+                        style={{
+                          left: `${50 / statusFilters.length}%`,
+                          right: `${50 / statusFilters.length}%`,
+                        }}
+                      />
+                      <ol className="relative flex items-start pt-0.5">
+                        {statusFilters.map((filter) => {
+                          const count = workflowVisits.filter((visit: any) => {
+                            const revisionCategory = getSiteVisitRevisionStatusCategory(visit.status)
+                            return revisionCategory
+                              ? revisionCategory === filter.key
+                              : visit.workflowStatus === filter.key
+                          }).length
+                          const isActive = selectedStatus === filter.key
+                          return (
+                            <li key={filter.key} className="relative z-10 flex min-w-0 flex-1 flex-col items-center">
+                              <button
+                                type="button"
+                                aria-label={`${filter.label}: ${count} visits`}
+                                aria-pressed={isActive}
+                                title={filter.key}
+                                onClick={() => { setSelectedStatus(filter.key); setCurrentPage(1); }}
+                                className="group flex w-full flex-col items-center text-center"
+                              >
+                                <span className={cn(
+                                  "flex size-4 items-center justify-center rounded-full border-2 transition-all",
+                                  isActive
+                                    ? "border-blue-600 bg-white ring-4 ring-blue-100"
+                                    : "border-emerald-500 bg-white group-hover:bg-emerald-50"
+                                )}>
+                                  {isActive && <span className="size-1.5 rounded-full bg-blue-600" />}
+                                </span>
+                                <span className={cn(
+                                  "mt-2 max-w-[110px] px-1 text-[8px] font-black uppercase leading-tight",
+                                  isActive ? "text-blue-700" : "text-zinc-500 group-hover:text-zinc-800"
+                                )}>
+                                  {filter.label}
+                                </span>
+                                <span className="mt-0.5 text-[8px] font-bold text-zinc-400">({count})</span>
+                              </button>
+                            </li>
+                          )
+                        })}
+                      </ol>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Search occupies its own row so all workflow filters can use the full width. */}
+                <div className="flex w-full items-center gap-2">
+                  <div className="relative min-w-0 flex-1 group">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-3 text-zinc-300 group-focus-within:text-zinc-800 transition-colors" />
+                    <Input
+                      placeholder="Quick Search..."
+                      value={searchQuery}
+                      onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
+                      className="h-8 w-full rounded-lg border-none bg-zinc-50 pl-8 pr-8 text-[10px] font-bold outline-none transition-all focus:ring-1 focus:ring-zinc-900"
+                    />
+                    {searchQuery && (
+                      <button onClick={() => setSearchQuery("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-300 hover:text-zinc-600">
+                        <XCircle className="size-3" />
+                      </button>
+                    )}
+                  </div>
+                  <Button
+                    variant="outline"
+                    onClick={handleReset}
+                    className="h-8 w-8 shrink-0 rounded-lg border-zinc-200 bg-white p-0 hover:bg-zinc-50"
+                  >
+                    <RotateCcw className="size-3 text-zinc-400" />
+                  </Button>
+                </div>
+              </section>
             </div>
 
             {/* ── MAIN CONTENT (LIST OR CALENDAR) ── */}
@@ -1114,7 +1317,7 @@ export default function SiteVisitListPage() {
                       paginatedVisits.map((item) => {
                         const meta = getStatusMeta(item.status)
                         const hasUnreadPing = user.id !== null &&
-                          needsSiteVisitAttention(item.status, user.dept, user.role) &&
+                          needsSiteVisitAttention(item.workflowStatus, user.dept, user.role) &&
                           item.viewedStatusByUser?.[user.id] !== item.status
                         return (
                           <div 

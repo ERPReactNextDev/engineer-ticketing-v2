@@ -10,7 +10,7 @@
 |----------|-------------------|---------|
 | Firebase Firestore | 12+ collections | Real-time operational data |
 | MongoDB Atlas | `users` | HR/staff records, authentication |
-| Supabase | Various | Supplementary ticket data |
+| Supabase | `dialux_request`, `role_permissions`, and other tables | Requests and role permissions |
 
 ---
 
@@ -154,40 +154,42 @@ interface ShopDrawingRequest {
 
 ---
 
-### Collection: `dialux_requests`
-**Purpose:** DIAlux lighting simulation requests.
+### Supabase table: `dialux_request`
+**Purpose:** DIALux lighting simulation requests. The request wizard, request queue, detail workflow, and messages use this table.
 
 ```typescript
 interface DialuxRequest {
   id: string;
-
-  projectName: string;
-  client: string;
-
-  // Room/Area specifications
-  roomDetails: {
-    length: number;            // meters
-    width: number;             // meters
-    height: number;            // meters
-    requiredLux: number;       // target illuminance
-    roomType: string;          // "Office" | "Warehouse" | "Retail" | etc.
-  };
-
-  luminairePreferences?: string;
-  referenceFiles: string[];    // Floor plans, etc.
-
-  status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
-  submittedBy: string;
-  assignedTo?: string;
-
-  resultFiles: string[];       // Simulation output files
-
+  client_name: string;
+  project_name: string;
+  project_type: string;
+  project_type_other: string;
+  site_address: string;
+  fixture_details: string;
+  fixture_details_other: string;
+  lighting_requirement: string;
+  mounting_height: string;
+  preferred_lux: string;
+  other_instructions: string;
+  attachments: string[];
+  status: string;
+  priority: string;
+  processed_by: string;
+  created_by: string; // users.ReferenceID; legacy rows may contain users.id
+  assessment: Record<string, unknown>;
+  design_submission: Record<string, unknown>;
   messages: Message[];
-
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  created_at: string;
+  updated_at: string;
+  assessment_completed_at: string;
+  acknowledged_at: string;
+  design_started_at: string;
+  completed_at: string;
+  sales_acknowledged_at: string;
 }
 ```
+
+Costing data and its workflow timestamps are retained inside the `assessment` JSONB value so the existing workflow does not require additional columns.
 
 ---
 
@@ -274,12 +276,16 @@ interface SpfCreation {
 
 ---
 
-### Collection: `role_permissions`
+### Supabase table: `role_permissions`
 **Purpose:** Permission configuration per department+role combination.
-**Document ID:** `{DEPARTMENT}_{ROLE}` (e.g., `SALES_MEMBER`, `IT_SUPER ADMIN`)
+**Lookup key:** `doc_id` in `{DEPARTMENT}_{ROLE}` format (e.g., `SALES_MEMBER`, `IT_SUPER ADMIN`)
 
 ```typescript
 interface RolePermissions {
+  id: number;
+  doc_id: string;
+  department: string;
+  role: string;
   services: {
     siteVisit: boolean;
     jobRequest: boolean;
@@ -317,8 +323,13 @@ interface RolePermissions {
     showAlertBanner: boolean;
     showMyTasks: boolean;
   };
+  is_dashboard_allowed: boolean;
+  updated_at: string;
+  updated_by: string;
 }
 ```
+
+The DIALux service is enabled only when the matching row's `services.dialux` value is exactly `true`.
 
 ---
 
@@ -456,14 +467,14 @@ Common tables:
 ## Data Relationships
 
 ```
-MongoDB users._id
+Supabase users.id / users.ReferenceID
     │
-    ├──► Firestore users/{_id}          (security/access data)
+    ├──► Supabase role_permissions.doc_id (service and role permissions)
     │
     ├──► Firestore appointments.submittedBy
     ├──► Firestore job_requests.submittedBy
     ├──► Firestore shop_drawing_requests.submittedBy
-    ├──► Firestore dialux_requests.submittedBy
+    ├──► Supabase dialux_request.created_by (users.ReferenceID for new requests)
     ├──► Firestore testing_tracker.assignedTo
     ├──► Firestore other_requests.submittedBy
     ├──► Firestore spf_creations.submittedBy
@@ -471,8 +482,6 @@ MongoDB users._id
     ├──► Firestore pic_assignments/{_id} (as manager)
     │         └── assignedPics[] → engineer names
     │
-    └──► Firestore role_permissions/{dept}_{role}
-              └── Controls what this user can see/do
 ```
 
 ---

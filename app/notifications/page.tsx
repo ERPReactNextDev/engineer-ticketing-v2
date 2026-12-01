@@ -23,11 +23,13 @@ import { PageHeader } from "@/components/page-header"
 // Firebase
 import { db } from "@/lib/firebase"
 import { collection, query, where, onSnapshot } from "firebase/firestore"
+import { checkDialuxServicePermission, subscribeToDialuxRequests } from "@/lib/dialux-supabase"
 import { cn } from "@/lib/utils"
 
 export default function NotificationsPage() {
     const router = useRouter()
     const [userId, setUserId] = useState<string | null>(null)
+    const [canAccessDialux, setCanAccessDialux] = useState(false)
     const [loading, setLoading] = useState(true)
     const [counts, setCounts] = useState({
         siteVisit: 0,
@@ -42,6 +44,20 @@ export default function NotificationsPage() {
     useEffect(() => {
         setUserId(localStorage.getItem("userId"))
     }, [])
+
+    useEffect(() => {
+        if (!userId) return;
+        let active = true;
+        checkDialuxServicePermission(userId)
+            .then(allowed => {
+                if (active) setCanAccessDialux(allowed);
+            })
+            .catch(error => {
+                if (active) setCanAccessDialux(false);
+                console.error("Failed to verify DIALux notification permissions:", error);
+            });
+        return () => { active = false; };
+    }, [userId]);
 
     // Functional icon mapping for streetlights (consistent with your dashboard)
     const StreetLightIcon = ({ size = 24, className = "" }) => (
@@ -63,9 +79,6 @@ export default function NotificationsPage() {
         const unsubShop = onSnapshot(query(collection(db, "shop_drawing_requests"), where("department", "==", "ENGINEERING"), where("status", "==", "PENDING_REVIEW")), 
             (snap) => setCounts(prev => ({ ...prev, shopDrawing: snap.size })));
 
-        const unsubDialux = onSnapshot(query(collection(db, "dialux_requests"), where("status", "==", "PENDING")), 
-            (snap) => setCounts(prev => ({ ...prev, dialuxRequest: snap.size })));
-
         const unsubOther = onSnapshot(query(collection(db, "other_requests"), where("status", "==", "PENDING")), 
             (snap) => setCounts(prev => ({ ...prev, otherRequest: snap.size })));
 
@@ -85,9 +98,26 @@ export default function NotificationsPage() {
         );
 
         return () => {
-            unsubSite(); unsubJob(); unsubShop(); unsubDialux(); unsubOther(); unsubTesting();
+            unsubSite(); unsubJob(); unsubShop(); unsubOther(); unsubTesting();
         };
     }, []);
+
+    useEffect(() => {
+        if (!userId || !canAccessDialux) {
+            setCounts(prev => ({ ...prev, dialuxRequest: 0 }));
+            return;
+        }
+
+        const unsubscribe = subscribeToDialuxRequests(
+            { columns: "id,status" },
+            rows => setCounts(prev => ({
+                ...prev,
+                dialuxRequest: rows.filter(row => row.status === "PENDING").length,
+            })),
+            error => console.error("Failed to load Dialux notification count:", error),
+        );
+        return () => unsubscribe();
+    }, [userId, canAccessDialux]);
 
     const totalAlerts = Object.values(counts).reduce((a, b) => a + b, 0);
 
@@ -95,7 +125,7 @@ export default function NotificationsPage() {
         { id: 'site', label: "Site Visit Appointments", count: counts.siteVisit, icon: CalendarCheck, path: "/appointments/site-visit", color: "bg-blue-50 text-blue-600" },
         { id: 'job', label: "Job Requests", count: counts.jobRequest, icon: FileText, path: "/request/job", color: "bg-orange-50 text-orange-600" },
         { id: 'shop', label: "Shop Drawing Requests", count: counts.shopDrawing, icon: StreetLightIcon, path: "/request/shop-drawing", color: "bg-emerald-50 text-emerald-600" },
-        { id: 'dialux', label: "DIAlux Simulations", count: counts.dialuxRequest, icon: Monitor, path: "/request/dialux", color: "bg-indigo-50 text-indigo-600" },
+        ...(canAccessDialux ? [{ id: 'dialux', label: "DIAlux Simulations", count: counts.dialuxRequest, icon: Monitor, path: "/request/dialux", color: "bg-indigo-50 text-indigo-600" }] : []),
         { id: 'testing', label: "Overdue Testing", count: counts.testingOverdue, icon: AlertTriangle, path: "/request/testing", color: "bg-red-50 text-red-600", critical: true },
         { id: 'other', label: "Misc Requests", count: counts.otherRequest, icon: MoreHorizontal, path: "/request/other", color: "bg-gray-50 text-gray-600" },
     ];

@@ -10,9 +10,10 @@ import {
   BadgeDollarSign, Signature, XCircle
 } from "lucide-react";
 
-// DATABASE
-import { db } from "@/lib/firebase";
-import { doc, onSnapshot, updateDoc, serverTimestamp } from "firebase/firestore";
+import {
+  subscribeToDialuxRequest,
+  updateDialuxRequest,
+} from "@/lib/dialux-supabase";
 
 // UI COMPONENTS
 import { toast } from "sonner";
@@ -27,8 +28,9 @@ import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
 import { Separator } from "@/components/ui/separator";
 import { CollaborationHub } from "@/components/collaboration-hub";
+import ProtectedPageWrapper from "@/components/protected-page-wrapper";
 
-export default function DialuxRequestReviewPage() {
+function DialuxRequestReviewPageContent() {
   const params = useParams() as { id: string };
   const router = useRouter();
 
@@ -141,13 +143,21 @@ export default function DialuxRequestReviewPage() {
 
   // DATA SYNC
   useEffect(() => {
-    let unsubscribe: () => void;
+    let unsubscribe: (() => void) | undefined;
+    let active = true;
+    let missingReported = false;
+    let syncErrorReported = false;
     const loadUserAndData = async () => {
       const storedId = localStorage.getItem("userId");
-      if (!storedId) return toast.error("Please log in.");
+      if (!storedId) {
+        toast.error("Please log in.");
+        setLoading(false);
+        return;
+      }
 
       try {
         const res = await fetch(`/api/user?id=${encodeURIComponent(storedId)}`);
+        if (!res.ok) throw new Error("Unable to load your user profile.");
         const user = await res.json();
         const dept = (user.Department || "").toLowerCase();
 
@@ -159,28 +169,66 @@ export default function DialuxRequestReviewPage() {
           department: dept
         });
 
-        const docRef = doc(db, "dialux_requests", params.id);
-        unsubscribe = onSnapshot(docRef, (docSnap) => {
-          if (docSnap.exists()) {
-            const reqData = docSnap.data();
-            setData(reqData);
-            if (reqData.assessment) setAssessment(reqData.assessment);
-            if (reqData.costingData) setCostingData(reqData.costingData);
-            if (reqData.designSubmission) setDesignSubmission(reqData.designSubmission || { details: "", reportUrl: "" });
-            if (reqData.attachments?.length > 0) setSelectedImage(reqData.attachments[0] || "");
-          } else {
-            toast.error("Simulation record not found.");
-          }
-          setLoading(false);
-        });
+        unsubscribe = subscribeToDialuxRequest(
+          params.id,
+          (request) => {
+            if (!active) return;
+            if (!request) {
+              setData(null);
+              if (!missingReported) {
+                toast.error("Simulation record not found.");
+                missingReported = true;
+              }
+              setLoading(false);
+              return;
+            }
+            missingReported = false;
+            syncErrorReported = false;
+            setData(request);
+            if (request.assessment) setAssessment({
+              ctrlNo: String(request.assessment.ctrlNo ?? ""),
+              simulationType: String(request.assessment.simulationType ?? ""),
+              size: String(request.assessment.size ?? ""),
+              complexity: String(request.assessment.complexity ?? ""),
+              leadTime: String(request.assessment.leadTime ?? ""),
+              designerSig: String(request.assessment.designerSig ?? ""),
+              managerSig: String(request.assessment.managerSig ?? ""),
+            });
+            if (request.costingData) setCostingData({
+              amount: String(request.costingData.amount ?? ""),
+              salesNotes: String(request.costingData.salesNotes ?? ""),
+              fyiNotes: String(request.costingData.fyiNotes ?? ""),
+              procurementManagerSig: String(request.costingData.procurementManagerSig ?? ""),
+            });
+            if (request.designSubmission) setDesignSubmission({
+              details: String(request.designSubmission.details ?? ""),
+              reportUrl: String(request.designSubmission.reportUrl ?? ""),
+            });
+            if (request.attachments.length > 0) setSelectedImage(request.attachments[0] || "");
+            setLoading(false);
+          },
+          (error) => {
+            if (!active) return;
+            console.error("Supabase Dialux sync failed:", error);
+            if (!syncErrorReported) {
+              toast.error(error instanceof Error ? error.message : "Unable to sync simulation request.");
+              syncErrorReported = true;
+            }
+            setLoading(false);
+          },
+        );
       } catch (err) {
-        toast.error("Sync failed.");
+        console.error("Dialux profile retrieval failed:", err);
+        toast.error(err instanceof Error ? err.message : "Sync failed.");
         setLoading(false);
       }
     };
 
-    loadUserAndData();
-    return () => unsubscribe?.();
+    void loadUserAndData();
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, [params.id]);
 
   // STAGE 1: Engineering Submits Assessment
@@ -193,12 +241,11 @@ export default function DialuxRequestReviewPage() {
     const toastId = toast.loading("Filing engineering assessment...");
 
     try {
-      const docRef = doc(db, "dialux_requests", params.id);
-      await updateDoc(docRef, {
+      await updateDialuxRequest(params.id, {
         assessment: assessment,
         status: "REVIEWING_ASSESSMENT", 
-        updatedAt: serverTimestamp(),
-        assessmentCompletedAt: serverTimestamp(), 
+        updatedAt: new Date(),
+        assessmentCompletedAt: new Date(),
         processedBy: userContext.name,
       });
 
@@ -221,11 +268,9 @@ export default function DialuxRequestReviewPage() {
     const toastId = toast.loading(isPaid ? "Submitting Costing Request..." : "Acknowledging Assessment...");
 
     try {
-      const docRef = doc(db, "dialux_requests", params.id);
-      
       const updatePayload: any = {
-        updatedAt: serverTimestamp(),
-        [`${isPaid ? 'costingRequestedAt' : 'acknowledgedAt'}`]: serverTimestamp(),
+        updatedAt: new Date(),
+        [`${isPaid ? 'costingRequestedAt' : 'acknowledgedAt'}`]: new Date(),
       };
 
       if (isPaid) {
@@ -234,7 +279,7 @@ export default function DialuxRequestReviewPage() {
         updatePayload.status = "IN_QUEUE"; 
       }
 
-      await updateDoc(docRef, updatePayload);
+      await updateDialuxRequest(params.id, updatePayload);
       toast.success(isPaid ? "Procurement notified for costing." : "Request moved to Execution Queue.", { id: toastId });
     } catch (error) {
       toast.error("Action failed. Please try again.", { id: toastId });
@@ -253,12 +298,11 @@ export default function DialuxRequestReviewPage() {
     const toastId = toast.loading("Publishing costing...");
 
     try {
-      const docRef = doc(db, "dialux_requests", params.id);
-      await updateDoc(docRef, {
+      await updateDialuxRequest(params.id, {
         status: "PENDING_COST_APPROVAL",
         costingData: costingData,
-        costingSubmittedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        costingSubmittedAt: new Date(),
+        updatedAt: new Date(),
       });
       toast.success("Costing published. Waiting for Sales approval.", { id: toastId });
     } catch (error) {
@@ -274,11 +318,10 @@ export default function DialuxRequestReviewPage() {
     const toastId = toast.loading(isApproved ? "Approving & Moving to Queue..." : "Cancelling Request...");
 
     try {
-      const docRef = doc(db, "dialux_requests", params.id);
-      await updateDoc(docRef, {
+      await updateDialuxRequest(params.id, {
         status: isApproved ? "IN_QUEUE" : "CANCELLED",
-        costingApprovedAt: isApproved ? serverTimestamp() : null,
-        updatedAt: serverTimestamp(),
+        costingApprovedAt: isApproved ? new Date() : null,
+        updatedAt: new Date(),
       });
       toast.success(isApproved ? "Cost approved. Project is in queue." : "Request cancelled.", { id: toastId });
     } catch (error) {
@@ -294,11 +337,10 @@ export default function DialuxRequestReviewPage() {
     const toastId = toast.loading("Moving to Design Phase...");
 
     try {
-      const docRef = doc(db, "dialux_requests", params.id);
-      await updateDoc(docRef, {
+      await updateDialuxRequest(params.id, {
         status: "IN_DESIGN",
-        designStartedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        designStartedAt: new Date(),
+        updatedAt: new Date(),
       });
       toast.success("Project is now In Design.", { id: toastId });
     } catch (error) {
@@ -318,12 +360,11 @@ export default function DialuxRequestReviewPage() {
     const toastId = toast.loading("Submitting simulation results...");
 
     try {
-      const docRef = doc(db, "dialux_requests", params.id);
-      await updateDoc(docRef, {
+      await updateDialuxRequest(params.id, {
         status: "COMPLETED",
         designSubmission: designSubmission,
-        completedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        completedAt: new Date(),
+        updatedAt: new Date(),
       });
       toast.success("Simulation project completed!", { id: toastId });
     } catch (error) {
@@ -339,11 +380,10 @@ export default function DialuxRequestReviewPage() {
     const toastId = toast.loading("Closing project...");
 
     try {
-      const docRef = doc(db, "dialux_requests", params.id);
-      await updateDoc(docRef, {
+      await updateDialuxRequest(params.id, {
         status: "CLOSED",
-        salesAcknowledgedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        salesAcknowledgedAt: new Date(),
+        updatedAt: new Date(),
       });
       toast.success("Project successfully acknowledged and closed.", { id: toastId });
     } catch (error) {
@@ -1103,5 +1143,13 @@ function TimelineStep({ title, date, status }: { title: string; date?: any; stat
         )}
       </div>
     </div>
+  );
+}
+
+export default function DialuxRequestReviewPage() {
+  return (
+    <ProtectedPageWrapper>
+      <DialuxRequestReviewPageContent />
+    </ProtectedPageWrapper>
   );
 }

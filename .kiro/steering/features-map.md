@@ -116,7 +116,7 @@ Quick reference of what already exists so AI never duplicates or contradicts exi
 | Site Visit | `appointments` | PENDING, CONFIRMED, COMPLETED, CANCELLED, RESCHEDULED |
 | Job Request | `job_requests` | PENDING, IN_PROGRESS, COMPLETED, CANCELLED |
 | Shop Drawing | `shop_drawing_requests` | PENDING_REVIEW, IN_PROGRESS, COMPLETED, CANCELLED |
-| DIAlux | `dialux_requests` | PENDING, IN_PROGRESS, COMPLETED, CANCELLED |
+| DIAlux | Supabase `dialux_request` | PENDING, IN_PROGRESS, COMPLETED, CANCELLED |
 | Testing | `testing_tracker` | (custom, overdue = no releaseDate + past targetDate) |
 | Product (SPF) | `spf_creations` | (custom) |
 | Other | `other_requests` | PENDING, IN_PROGRESS, COMPLETED, CANCELLED |

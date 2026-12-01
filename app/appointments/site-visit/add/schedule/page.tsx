@@ -10,10 +10,10 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar"
 import { 
-  Paperclip, Send, ChevronLeft, Layers, Loader2,
-  ShieldCheck, X, User, ChevronRight,
-  ShieldAlert, Fingerprint, ClipboardList, MapPin, 
-  Activity, Info, Globe, CalendarSearch,
+  Paperclip, Send, Layers, Loader2,
+  ShieldCheck, X, User,
+  ClipboardList, MapPin,
+  Activity, Info, CalendarSearch,
   User2, Sparkles, Search, Check, ChevronDown,
   HardHat, ClipboardCheck, FlaskConical
 } from "lucide-react"
@@ -24,9 +24,7 @@ import { useDebounce } from "@/hooks/use-debounce"
 
 import {
   getAppointmentSupabaseClient,
-  toSupabaseTimestamp,
   getSiteVisitProtocols,
-  siteVisitPicMatches,
   type SiteVisitPicOption,
   type SiteVisitUser,
 } from "@/lib/appointment-supabase"
@@ -35,6 +33,12 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { sendNotificationToHierarchy, NotificationTemplates } from "@/lib/notification-service"
 import { getNextSiteVisitNumber } from "@/lib/site-visit-counter"
+import { isNewSiteVisitWorkflow } from "@/lib/site-visit-workflow"
+import {
+  getSiteVisitNoteViewerUrl,
+  serializeSiteVisitNotes,
+  type SiteVisitNoteAttachment,
+} from "@/lib/site-visit-notes"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { PageHeader } from "@/components/page-header"
@@ -103,6 +107,22 @@ function selectedContactValues(
   return selectedIndexes
     .map(index => contacts[index]?.[key] || "")
     .join(", ");
+}
+
+function buildVisitDates(start: string, end: string): string[] {
+  const firstDate = new Date(`${start}T00:00:00.000Z`);
+  const lastDate = new Date(`${end}T00:00:00.000Z`);
+  if (Number.isNaN(firstDate.getTime()) || Number.isNaN(lastDate.getTime()) || firstDate > lastDate) {
+    throw new Error("Please choose a valid target visit date range.");
+  }
+
+  const dates: string[] = [];
+  const currentDate = new Date(firstDate);
+  while (currentDate <= lastDate) {
+    dates.push(currentDate.toISOString().slice(0, 10));
+    currentDate.setUTCDate(currentDate.getUTCDate() + 1);
+  }
+  return dates;
 }
 
 export default function SchedulePage() {
@@ -248,34 +268,24 @@ export default function SchedulePage() {
     resetForm 
   } = useAppointmentData();
   
-  const today = React.useMemo(() => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d;
-  }, []);
-  
-  const [viewDate, setViewDate] = React.useState(new Date(today.getFullYear(), today.getMonth(), 1)); 
-  const [selectedDate, setSelectedDate] = React.useState<number | null>(null);
-  const [viewingDetails, setViewingDetails] = React.useState<any | null>(null);
-  
   const [assignedPics, setAssignedPics] = React.useState<SiteVisitPicOption[]>([]);
   const [protocolMetadata, setProtocolMetadata] = React.useState<any[]>([]); 
   const [selectedPic, setSelectedPic] = React.useState<string>("UNASSIGNED"); 
   const [isLoadingSync, setIsLoadingSync] = React.useState(true);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [attachedFile, setAttachedFile] = React.useState<File | null>(null);
-  const [allAppointments, setAllAppointments] = React.useState<any[]>([]);
-  const [allBlockedSlots, setAllBlockedSlots] = React.useState<any[]>([]);
-
+  const [noteAttachments, setNoteAttachments] = React.useState<SiteVisitNoteAttachment[]>([]);
+  const [uploadingNotes, setUploadingNotes] = React.useState(false);
   const [formData, setFormData] = React.useState({ 
     client: "", 
     contactPerson: "",
     email: "",
     contactNumber: "",
     address: "", 
-    region: "",
     agenda: "",
     notes: "", 
+    siteVisitStartDate: "",
+    siteVisitEndDate: "",
     tsa: "NOT_SET", 
     tsm: "NOT_SET"  
   });
@@ -324,120 +334,6 @@ export default function SchedulePage() {
       setIsLoadingSync(false);
     });
   }, [selectedAssistance, isHydrated]);
-
-  // 3. CALENDAR DATA — only subscribe when we have PICs and a valid month
-  React.useEffect(() => {
-    if (!isHydrated || assignedPics.length === 0) {
-      setAllAppointments([]);
-      return;
-    }
-
-    const startOfMonth = new Date(viewDate.getFullYear(), viewDate.getMonth(), 1, 0, 0, 0);
-    const endOfMonth = new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 0, 23, 59, 59);
-    
-    // Limit to the visible PIC set for the Supabase query.
-    const supabase = getAppointmentSupabaseClient();
-
-    const fetchAppointments = async () => {
-      const { data, error } = await supabase
-        .from("appointments")
-        .select("id,appointment_date,pic,client,agenda,status")
-        .gte("appointment_date", startOfMonth.toISOString())
-        .lte("appointment_date", endOfMonth.toISOString());
-
-      if (error) {
-        console.error("UPLINK_SYNC_ERROR", error);
-        setAllAppointments([]);
-        return;
-      }
-
-      setAllAppointments((data || [])
-        .filter((row) => assignedPics.some((pic) => siteVisitPicMatches(row.pic, pic)))
-        .map((row) => {
-        const date = new Date(row.appointment_date);
-        return {
-          id: row.id,
-          day: date.getDate(),
-          month: date.getMonth(),
-          year: date.getFullYear(),
-          pic: row.pic,
-          client: row.client,
-          agenda: row.agenda || "Standard Operational Deployment",
-          status: row.status,
-        };
-      }));
-    };
-
-    fetchAppointments();
-    const channel = supabase
-      .channel(`site-visit-calendar-${viewDate.getTime()}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "appointments" }, fetchAppointments)
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [assignedPics, viewDate, isHydrated]);
-
-  // 4. BLOCKED SLOTS — only subscribe when we have PICs
-  React.useEffect(() => {
-    if (!isHydrated || assignedPics.length === 0) {
-      setAllBlockedSlots([]);
-      return;
-    }
-    // Blocked-slot records remain in the legacy Firebase collection.
-    // Supabase appointment scheduling is authoritative; do not use a denied
-    // Firestore listener as a hard dependency.
-    setAllBlockedSlots([]);
-  }, [assignedPics, isHydrated]);
-
-  // DERIVED DATA FOR CURRENT SELECTION
-  const getDayAvailability = React.useMemo(() => {
-    return (dayNum: number, month: number, year: number) => {
-      if (assignedPics.length === 0) return { available: 0, total: 0, isGlobal: false, globalReason: "" };
-
-      const total = assignedPics.length;
-      
-      // Global Blocking check
-      const globalBlock = allBlockedSlots.find(s => 
-        (!s.userName || s.userName === "ALL_STAFF" || s.userName === "GLOBAL" || s.userName === "ALL") && 
-        s.day === dayNum && s.month === month && s.year === year
-      );
-      
-      if (globalBlock && globalBlock.shiftScope === "FULL_DAY") {
-        return { available: 0, total, isGlobal: true, globalReason: globalBlock.justification };
-      }
-
-      const busyPics = new Set<string>();
-
-      // Check appointments
-      allAppointments.forEach(a => {
-        if (a.day === dayNum && a.month === month && a.year === year) {
-          assignedPics.forEach((pic) => {
-            if (siteVisitPicMatches(a.pic, pic)) busyPics.add(pic.referenceId);
-          });
-        }
-      });
-
-      // Check personal blocks
-      allBlockedSlots.forEach(s => {
-        if (s.day === dayNum && s.month === month && s.year === year && s.shiftScope === "FULL_DAY") {
-          assignedPics.forEach((pic) => {
-            if (pic.name.trim().toLowerCase() === String(s.userName || "").trim().toLowerCase()) {
-              busyPics.add(pic.referenceId);
-            }
-          });
-        }
-      });
-
-      return { 
-        available: Math.max(0, total - busyPics.size), 
-        total, 
-        isGlobal: !!globalBlock,
-        globalReason: globalBlock?.justification || ""
-      };
-    };
-  }, [allAppointments, allBlockedSlots, assignedPics]);
 
   // TSA/TSM metadata updates
   React.useEffect(() => {
@@ -514,21 +410,19 @@ export default function SchedulePage() {
     );
   }
 
+  const minimumDate = format(new Date(), "yyyy-MM-dd");
+  const isValidSchedule = Boolean(
+    formData.siteVisitStartDate &&
+    formData.siteVisitEndDate &&
+    formData.siteVisitStartDate >= minimumDate &&
+    formData.siteVisitEndDate >= formData.siteVisitStartDate
+  );
   const isComplete = Boolean(
     formData.client.trim() &&
     formData.address.trim() &&
-    selectedDate !== null
+    ppe.length > 0 &&
+    isValidSchedule
   );
-  const daysInMonth = new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 0).getDate();
-  const firstDayOfMonth = new Date(viewDate.getFullYear(), viewDate.getMonth(), 1).getDay();
-  const monthLabel = viewDate.toLocaleString('default', { month: 'long', year: 'numeric' }).toUpperCase();
-
-  const handleMonthChange = (offset: number) => {
-    const newMonth = new Date(viewDate.getFullYear(), viewDate.getMonth() + offset, 1);
-    if (newMonth < new Date(today.getFullYear(), today.getMonth(), 1)) return;
-    setViewDate(newMonth);
-    setSelectedDate(null);
-  };
 
   const updateIncludedContacts = (indexes: number[]) => {
     setSelectedContactIndexes(indexes);
@@ -557,7 +451,6 @@ export default function SchedulePage() {
 
   const handlePicChange = (name: string) => {
     setSelectedPic(name);
-    setSelectedDate(null);
   };
 
   const handleDirectUpload = async (file: File) => {
@@ -578,8 +471,59 @@ export default function SchedulePage() {
     }
   };
 
+  const handleNoteFilesChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const files = Array.from(input.files ?? []);
+    input.value = "";
+    if (files.length === 0) return;
+
+    setUploadingNotes(true);
+    for (const file of files) {
+      if (
+        !file.name.toLowerCase().endsWith(".pdf") ||
+        (file.type && file.type !== "application/pdf" && file.type !== "application/octet-stream") ||
+        file.size === 0 ||
+        file.size > 10 * 1024 * 1024
+      ) {
+        toast.error(`${file.name}: select a valid PDF no larger than 10 MB.`);
+        continue;
+      }
+
+      try {
+        const body = new FormData();
+        body.append("file", file);
+        const response = await fetch("/api/site-visit-note-upload", { method: "POST", body });
+        const result: unknown = await response.json();
+        if (!response.ok) {
+          const message = result && typeof result === "object" && "error" in result
+            ? String(result.error)
+            : `Upload failed (${response.status}).`;
+          throw new Error(message);
+        }
+        if (!result || typeof result !== "object") {
+          throw new Error("The PDF upload returned an invalid response.");
+        }
+        const uploaded = result as Record<string, unknown>;
+        const name = uploaded.name;
+        const url = uploaded.url;
+        if (typeof name !== "string" || typeof url !== "string") {
+          throw new Error("The PDF upload returned an invalid response.");
+        }
+        setNoteAttachments((current) => [...current, { name, url }]);
+      } catch (reason) {
+        console.error(`Failed to upload Site Visit note PDF "${file.name}":`, reason);
+        toast.error(`${file.name}: ${reason instanceof Error ? reason.message : "Upload failed."}`);
+      }
+    }
+    setUploadingNotes(false);
+  };
+
   const handleSubmitProtocol = async () => {
-    if (isSubmitting) return;
+    if (isSubmitting || uploadingNotes) return;
+    if (ppe.length === 0) {
+      toast.error("Select at least one PPE option or N/A before submitting.");
+      return;
+    }
     const currentUserId = localStorage.getItem("userId");
     const submittedBy = userDetails?.referenceid?.trim();
     if (!currentUserId) {
@@ -601,20 +545,16 @@ export default function SchedulePage() {
         if (!fileUrl) throw new Error("Upload failed");
       }
       
-      // Generate unique site visit number
       const isTestMode = localStorage.getItem("testMode") === "true";
       const siteVisitNo = await getNextSiteVisitNumber(isTestMode);
-      
-      const appointmentDateObj = new Date(viewDate.getFullYear(), viewDate.getMonth(), selectedDate as number);
-      
-      const supabase = getAppointmentSupabaseClient();
-      const appointmentId =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? crypto.randomUUID()
-          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const appointmentDates = buildVisitDates(formData.siteVisitStartDate, formData.siteVisitEndDate);
 
-      const { error: insertError } = await supabase.from("appointments").insert({
-        id: appointmentId,
+      const supabase = getAppointmentSupabaseClient();
+      const createdAt = new Date().toISOString();
+      const appointment = {
+        id: typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
         site_visit_no: siteVisitNo,
         client: formData.client,
         contact_person: formData.contactPerson,
@@ -625,12 +565,12 @@ export default function SchedulePage() {
         address: formData.address,
         street: "",
         landmark: "",
-        region: formData.region,
+        region: "",
         province: "",
         city: "",
         barangay: "",
         agenda: formData.agenda,
-        notes: formData.notes,
+        notes: serializeSiteVisitNotes(formData.notes, noteAttachments),
         tsa: formData.tsa,
         tsm: formData.tsm,
         pic: "UNASSIGNED",
@@ -638,31 +578,39 @@ export default function SchedulePage() {
         personnel: personnel || [],
         ppe: ppe || [],
         permits: permits || [],
-        appointment_date: toSupabaseTimestamp(appointmentDateObj),
+        appointment_dates: appointmentDates,
+        site_visit_start_date: formData.siteVisitStartDate,
+        site_visit_end_date: formData.siteVisitEndDate,
         coordinates: null,
         file_url: fileUrl,
-        status: "PENDING",
+        status: isNewSiteVisitWorkflow(createdAt) ? "SITE VISIT FORWARD TO TSM" : "PENDING",
         department: "ENGINEERING",
         submitted_by: submittedBy,
         submitted_by_name: userDetails?.name || null,
         tsm_name: null,
         sales_head: userDetails?.manager || null,
-        pending_at: new Date().toISOString(),
+        pending_at: createdAt,
         pending_by: userDetails?.name || submittedBy,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      });
+        created_at: createdAt,
+        updated_at: createdAt,
+      };
+
+      const { error: insertError } = await supabase.from("appointments").insert(appointment);
 
       if (insertError) throw insertError;
 
       // Reset context state and clear local storage after successful submission
       resetForm();
+      setNoteAttachments([]);
 
-      toast.success("DEPLOYMENT INITIALIZED", { id: toastId });
+      toast.success(`Site Visit ${siteVisitNo} created successfully.`, { id: toastId });
 
       // Send push notification to hierarchy
       const notifResult = await sendNotificationToHierarchy(
-        NotificationTemplates.siteVisit.created(formData.client, selectedDate ? selectedDate.toString() : "scheduled date"),
+        NotificationTemplates.siteVisit.created(
+          formData.client,
+          format(new Date(`${formData.siteVisitStartDate}T00:00:00`), "MMM dd, yyyy")
+        ),
         currentUserId || "",
         { triggeredBy: currentUserId || "" }
       );
@@ -685,51 +633,6 @@ export default function SchedulePage() {
       <AppSidebar userId={userId} />
       <SidebarInset className="bg-[#F9FAFA] min-h-screen lg:h-screen lg:overflow-hidden flex flex-col m-0 rounded-none border-none shadow-none">
         
-        {/* CONFLICT MODAL */}
-        {viewingDetails && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[#121212]/80 backdrop-blur-sm">
-            <div className="bg-white border border-black/10 w-full max-w-md rounded-2xl overflow-hidden shadow-2xl">
-              <div className="bg-[#121212] p-5 flex justify-between items-center text-white">
-                <span className="text-[10px] font-black uppercase tracking-[0.2em] flex items-center gap-2">
-                  {viewingDetails.isGlobal ? <ShieldAlert className="size-4 text-red-500 animate-pulse" /> : <ShieldAlert className="size-4 text-amber-500" />}
-                  {viewingDetails.isBlock ? (viewingDetails.isGlobal ? "Service-Wide Blocking" : "Personnel Unavailable") : "Conflict Detected"}
-                </span>
-                <button onClick={() => setViewingDetails(null)} className="p-1 hover:bg-white/10 rounded-full transition-colors"><X className="size-4" /></button>
-              </div>
-              <div className="p-6 space-y-5">
-                <div className="flex items-center gap-4 p-4 bg-[#F9FAFA] border border-black/5 rounded-2xl">
-                  {viewingDetails.isGlobal ? (
-                    <Globe className="size-8 text-red-600" />
-                  ) : (
-                    <Fingerprint className="size-8 text-black/40" />
-                  )}
-                  <div>
-                    <p className="text-[10px] font-black text-black/40 uppercase tracking-widest leading-none mb-1">
-                      {viewingDetails.isGlobal ? "System Constraint" : "Capacity Alert"}
-                    </p>
-                    <p className="text-sm font-black uppercase tracking-tight">
-                      {viewingDetails.isGlobal ? "Operational Lockdown" : "Full Capacity"}
-                    </p>
-                  </div>
-                </div>
-                <div className="space-y-3">
-                  <div className="p-4 border border-black/5 rounded-xl bg-zinc-50/50">
-                    <span className="block text-[8px] font-black text-black/30 uppercase tracking-[0.2em] mb-1.5">{viewingDetails.isBlock ? "Constraint Type" : "Entity"}</span>
-                    <p className="text-xs font-black uppercase tracking-tight">{viewingDetails.client}</p>
-                  </div>
-                  <div className="p-4 border border-black/5 rounded-xl bg-amber-50/30">
-                    <span className="block text-[8px] font-black text-black/30 uppercase tracking-[0.2em] mb-1.5">{viewingDetails.isBlock ? "Reason / Justification" : "Scope"}</span>
-                    <p className="text-xs font-bold italic text-zinc-600 leading-relaxed">"{viewingDetails.agenda}"</p>
-                  </div>
-                </div>
-                <Button onClick={() => setViewingDetails(null)} className="w-full h-12 bg-[#121212] text-white font-black uppercase text-[10px] tracking-[0.2em] rounded-xl hover:bg-black transition-all shadow-xl shadow-zinc-200">
-                  {viewingDetails.isGlobal ? "Acknowledge Service Block" : "Acknowledge Constraint"}
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-
         <PageHeader 
           title="DEPLOYMENT SCHEDULER" 
           version="V3.0" 
@@ -773,7 +676,7 @@ export default function SchedulePage() {
 
         <main className="p-2 md:p-3 max-w-[1600px] mx-auto w-full flex-1 flex flex-col lg:grid lg:grid-cols-12 gap-3 lg:overflow-hidden min-h-0">
           
-          {/* STEP 1: CALENDAR SELECTION (1/4 WIDTH) */}
+          {/* STEP 1: SCHEDULE RANGE (1/4 WIDTH) */}
           <div className="lg:col-span-3 flex flex-col min-w-0 h-full overflow-hidden">
             <section className="bg-white border border-zinc-200/60 rounded-[24px] p-3 shadow-sm h-full flex flex-col bg-zinc-50/20">
               {isLoadingSync ? (
@@ -782,127 +685,46 @@ export default function SchedulePage() {
                   <h4 className="text-[11px] font-black uppercase tracking-[0.2em] text-zinc-900">Synchronizing...</h4>
                 </div>
               ) : (
-                <div className="animate-in fade-in slide-in-from-right-4 duration-500 flex flex-col h-full overflow-hidden">
-                  <div className="flex items-center justify-between border-b border-zinc-50 pb-2 mb-2 shrink-0">
-                    <div className="flex items-center gap-2">
-                      <div className="size-7 rounded-lg bg-blue-600 flex items-center justify-center text-white shadow-lg shadow-blue-500/10">
-                        <CalendarSearch size={14} />
-                      </div>
-                      <div>
-                        <h3 className="text-[10px] font-black text-zinc-900 uppercase tracking-tight flex items-center gap-2">
-                          Pick Date
-                        </h3>
-                        <p className="text-[6px] font-bold text-zinc-400 uppercase tracking-[0.2em] leading-none mt-0.5">{monthLabel}</p>
-                      </div>
+                <div className="animate-in fade-in slide-in-from-right-4 duration-500 flex flex-col gap-3">
+                  <div className="flex items-center gap-2 border-b border-zinc-50 pb-2">
+                    <div className="size-7 rounded-lg bg-blue-600 flex items-center justify-center text-white shadow-lg shadow-blue-500/10">
+                      <CalendarSearch size={14} />
                     </div>
-                    <div className="flex items-center gap-1 bg-zinc-50 p-0.5 rounded-lg border border-zinc-100">
-                      <Button variant="ghost" size="sm" onClick={() => handleMonthChange(-1)} disabled={viewDate.getMonth() === today.getMonth()} className="h-6 w-6 p-0 rounded-md hover:bg-white hover:shadow-xs transition-all"><ChevronLeft className="size-3" /></Button>
-                      <div className="w-px h-2 bg-zinc-200" />
-                      <Button variant="ghost" size="sm" onClick={() => handleMonthChange(1)} className="h-6 w-6 p-0 rounded-md hover:bg-white hover:shadow-xs transition-all"><ChevronRight className="size-3" /></Button>
+                    <div>
+                      <h3 className="text-[10px] font-black text-zinc-900 uppercase tracking-tight">Target Visit Date *</h3>
+                        <p className="text-[8px] text-zinc-400">Choose local start and end dates.</p>
                     </div>
                   </div>
-                  
-                  {/* CALENDAR GRID - PREVENT STRETCHING */}
-                  <div className="flex-1 flex flex-col min-h-0">
-                    <div className="grid grid-cols-7 gap-1 mb-1.5 shrink-0">
-                      {['S','M','T','W','T','F','S'].map((d, idx) => (
-                        <div key={idx} className="text-center text-[6px] font-black text-zinc-300 py-0.5 uppercase tracking-widest">{d}</div>
-                      ))}
-                    </div>
-                    <div className="grid grid-cols-7 gap-1 content-start auto-rows-fr overflow-y-auto pr-0.5 scrollbar-hide lg:grid-rows-6">
-                      {Array.from({ length: firstDayOfMonth }).map((_, i) => ( <div key={`pad-${i}`} className="w-full h-full lg:min-h-[40px]" /> ))}
-                      {Array.from({length: daysInMonth}).map((_, i) => {
-                        const dayNum = i + 1;
-                        const dateObj = new Date(viewDate.getFullYear(), viewDate.getMonth(), dayNum);
-                        const isPast = dateObj < today;
-                        const isToday = dayNum === today.getDate() && viewDate.getMonth() === today.getMonth() && viewDate.getFullYear() === today.getFullYear();
-                        const isPastOrToday = isPast || isToday;
-                        
-                        const availability = getDayAvailability(dayNum, viewDate.getMonth(), viewDate.getFullYear());
-                        const isBusy = availability.available === 0 && !availability.isGlobal && !isPastOrToday;
-                        const isPartial = availability.available > 0 && availability.available < availability.total && !isPastOrToday;
-                        const isBlocked = availability.isGlobal;
-                        const isGlobal = availability.isGlobal;
-
-                        return (
-                          <button 
-                            key={i} 
-                            onClick={() => {
-                              if (isBusy || isBlocked) setViewingDetails({ 
-                                client: isGlobal ? "SERVICE UNAVAILABLE" : "FULL CAPACITY", 
-                                agenda: availability.globalReason || "All personnel slots are currently booked for this date.", 
-                                isBlock: true,
-                                isGlobal: isGlobal
-                              });
-                              else if (!isPastOrToday) setSelectedDate(dayNum);
-                            }}
-                            disabled={isPastOrToday || (isBlocked && availability.available === 0)} 
-                            className={cn(
-                              "w-full h-full lg:min-h-[48px] flex flex-col items-center justify-center transition-all relative rounded-xl border group overflow-hidden p-0.5", 
-                              selectedDate === dayNum ? "bg-zinc-900 border-zinc-900 shadow-xl z-10 scale-[1.02]" : 
-                              isPastOrToday ? "bg-zinc-50/30 border-transparent cursor-not-allowed opacity-30" : 
-                              isBusy ? "bg-red-50 border-red-100 hover:bg-red-100/80" : 
-                              isPartial ? "bg-amber-50 border-amber-100 hover:bg-amber-100/80" :
-                              isGlobal ? "bg-zinc-900 border-zinc-900 opacity-90 shadow-lg" :
-                              isToday ? "bg-blue-50 border-blue-200 hover:border-blue-300" :
-                              "bg-white border-zinc-100 hover:border-zinc-300 hover:bg-zinc-50 shadow-sm"
-                            )}
-                          >
-                            <span className={cn(
-                              "text-xs font-black tracking-tight leading-none transition-transform group-hover:scale-110",
-                              selectedDate === dayNum ? "text-white" : 
-                              isPastOrToday ? "text-zinc-300" :
-                              isBusy ? "text-red-600" :
-                              isPartial ? "text-amber-600" :
-                              isToday ? "text-blue-600" :
-                              "text-zinc-900"
-                            )}>
-                              {dayNum}
-                            </span>
-                            
-                            {!isPastOrToday && (
-                              <div className={cn(
-                                "mt-1 px-1.5 py-0.5 rounded-full text-[7px] font-black uppercase tracking-tighter flex items-center gap-0.5 transition-all shrink-0",
-                                selectedDate === dayNum ? "bg-white text-zinc-900" : 
-                                isBusy ? "bg-red-500 text-white shadow-md shadow-red-500/10" :
-                                isPartial ? "bg-amber-500 text-white shadow-md shadow-amber-500/10" :
-                                "bg-emerald-500 text-white shadow-md shadow-emerald-500/10"
-                              )}>
-                                <span>{availability.available}</span>
-                                <span className="opacity-30">/</span>
-                                <span>{availability.total}</span>
-                              </div>
-                            )}
-
-                            {isToday && !selectedDate && (
-                              <div className="absolute top-1 right-1 size-1 rounded-full bg-blue-500 shadow-[0_0_6px_rgba(59,130,246,0.5)]" />
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="site-visit-start-date" className="text-[8px] font-black uppercase text-zinc-400 tracking-widest">Start date *</label>
+                    <Input
+                      id="site-visit-start-date"
+                      type="date"
+                      min={minimumDate}
+                      required
+                      value={formData.siteVisitStartDate}
+                      onChange={(event) => setFormData((current) => ({ ...current, siteVisitStartDate: event.target.value }))}
+                      className="h-9 text-[10px] font-semibold"
+                    />
                   </div>
-
-                  <div className="mt-2 pt-2 border-t border-zinc-50 flex items-center justify-between shrink-0">
-                    <div className="flex gap-2">
-                      <div className="flex items-center gap-1">
-                        <div className="size-1.5 rounded-full bg-red-500" />
-                        <span className="text-[7px] font-black uppercase text-zinc-400 tracking-widest">Full</span>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <div className="size-1.5 rounded-full bg-amber-500" />
-                        <span className="text-[7px] font-black uppercase text-zinc-400 tracking-widest">Part</span>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <div className="size-1.5 rounded-full bg-emerald-500" />
-                        <span className="text-[7px] font-black uppercase text-zinc-400 tracking-widest">Free</span>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 px-2 py-1 bg-zinc-900 rounded-lg shadow-lg shadow-zinc-200">
-                      <span className="text-[7px] font-black text-white/40 uppercase tracking-widest leading-none">KPI</span>
-                      <span className="text-[8px] font-black uppercase text-white leading-none tracking-tight">{formData.tsa}/{formData.tsm}</span>
-                    </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="site-visit-end-date" className="text-[8px] font-black uppercase text-zinc-400 tracking-widest">End date *</label>
+                    <Input
+                      id="site-visit-end-date"
+                      type="date"
+                      min={formData.siteVisitStartDate || minimumDate}
+                      required
+                      value={formData.siteVisitEndDate}
+                      onChange={(event) => setFormData((current) => ({ ...current, siteVisitEndDate: event.target.value }))}
+                      className="h-9 text-[10px] font-semibold"
+                    />
                   </div>
+                  {formData.siteVisitStartDate && formData.siteVisitStartDate < minimumDate && (
+                    <p role="alert" className="text-[9px] text-red-600">Start date cannot be before today.</p>
+                  )}
+                  {formData.siteVisitStartDate && formData.siteVisitEndDate && formData.siteVisitEndDate < formData.siteVisitStartDate && (
+                    <p role="alert" className="text-[9px] text-red-600">End date cannot be before the start date.</p>
+                  )}
                 </div>
               )}
             </section>
@@ -936,7 +758,6 @@ export default function SchedulePage() {
                               email: "",
                               contactNumber: "",
                               address: "",
-                              region: "",
                             }));
                             setIsCustomerSelected(false);
                           }}
@@ -1010,8 +831,6 @@ export default function SchedulePage() {
                                     const contactIndexes = contacts.map((_, index) => index);
                                     const address = normalizeAccountValue(account.address) ||
                                       normalizeAccountValue(account.delivery_address);
-                                    const region = normalizeAccountValue(account.region);
-                                    
                                     setAccountContacts(contacts);
                                     setSelectedContactIndexes(contactIndexes);
                                     setFormData(prev => ({
@@ -1021,7 +840,6 @@ export default function SchedulePage() {
                                       email: selectedContactValues(contacts, contactIndexes, "email"),
                                       contactNumber: selectedContactValues(contacts, contactIndexes, "number"),
                                       address,
-                                      region,
                                     }));
                                     setIsCustomerSelected(true);
                                     setOpenCustomer(false);
@@ -1127,6 +945,40 @@ export default function SchedulePage() {
                 <div className="relative group">
                   <Textarea className="rounded-xl border-zinc-100 text-[11px] font-black uppercase min-h-[50px] lg:min-h-[60px] lg:max-h-[80px] bg-zinc-50/50 focus:bg-white focus:ring-2 focus:ring-zinc-900 p-3 pt-4.5 resize-none leading-relaxed shadow-inner transition-all" placeholder=" " value={formData.notes} onChange={e => setFormData({...formData, notes: e.target.value})} />
                   <label className="absolute left-3 top-1 text-[7px] font-black uppercase text-zinc-400 tracking-widest transition-all group-focus-within:text-zinc-900">Additional Visit Notes & Strategic Context</label>
+                  <label className="mt-2 inline-flex cursor-pointer items-center gap-2 rounded-md border bg-white px-3 py-2 text-[9px] font-bold uppercase hover:bg-zinc-50 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50">
+                    {uploadingNotes ? <Loader2 className="size-3.5 animate-spin" /> : <Paperclip className="size-3.5" />}
+                    {uploadingNotes ? "Uploading PDFs..." : "Attach PDFs"}
+                    <input
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      multiple
+                      disabled={uploadingNotes || isSubmitting}
+                      onChange={(event) => void handleNoteFilesChange(event)}
+                      className="sr-only"
+                    />
+                  </label>
+                  <p className="mt-1 text-[8px] text-zinc-400">PDF only, up to 10 MB each. Multiple files are allowed.</p>
+                  {noteAttachments.length > 0 && (
+                    <ul className="mt-2 space-y-1">
+                      {noteAttachments.map((attachment, index) => (
+                        <li key={`${attachment.url}-${index}`} className="flex items-center justify-between gap-2 rounded-md border bg-white px-2 py-1.5 text-[9px]">
+                          <a href={getSiteVisitNoteViewerUrl(attachment.url)} target="_blank" rel="noopener noreferrer" className="inline-flex min-w-0 items-center gap-1.5 truncate text-blue-700 underline">
+                            <Paperclip className="size-3 shrink-0" />
+                            <span className="truncate">{attachment.name}</span>
+                          </a>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${attachment.name}`}
+                            disabled={uploadingNotes || isSubmitting}
+                            onClick={() => setNoteAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))}
+                            className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50"
+                          >
+                            <X className="size-3" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               </div>
 
@@ -1178,16 +1030,18 @@ export default function SchedulePage() {
                       <CalendarSearch size={16} />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-[7px] font-black text-blue-400 uppercase tracking-widest leading-none mb-1">Target Date</p>
+                      <p className="text-[7px] font-black text-blue-400 uppercase tracking-widest leading-none mb-1">Scheduled Range</p>
                       <p className="text-[11px] font-black uppercase tracking-tight leading-none text-blue-600 truncate">
-                        {selectedDate ? format(new Date(viewDate.getFullYear(), viewDate.getMonth(), selectedDate), "MMM dd, yyyy") : "NOT SELECTED"}
+                        {isValidSchedule
+                          ? `${format(new Date(`${formData.siteVisitStartDate}T00:00:00`), "MMM dd, yyyy")} – ${format(new Date(`${formData.siteVisitEndDate}T00:00:00`), "MMM dd, yyyy")}`
+                          : "NOT SELECTED"}
                       </p>
                     </div>
                   </div>
                </div>
                <Button 
                 onClick={handleSubmitProtocol} 
-                disabled={!isComplete || isSubmitting} 
+                disabled={!isComplete || isSubmitting || uploadingNotes}
                 className={cn(
                   "h-11 w-full sm:w-auto px-8 rounded-xl font-black uppercase text-[11px] tracking-[0.15em] flex items-center justify-center gap-2 shadow-xl transition-all active:scale-[0.95] shrink-0", 
                   isComplete 
@@ -1195,8 +1049,8 @@ export default function SchedulePage() {
                     : "bg-zinc-200 text-zinc-400 cursor-not-allowed shadow-none"
                 )}
               >
-                {isSubmitting ? "Syncing..." : "Schedule Deployment"}
-                {isSubmitting ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
+                {isSubmitting ? "Syncing..." : uploadingNotes ? "Uploading PDFs..." : "Schedule Deployment"}
+                {isSubmitting || uploadingNotes ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
               </Button>
             </div>
           </div>

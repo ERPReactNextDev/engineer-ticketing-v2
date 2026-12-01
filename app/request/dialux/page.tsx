@@ -42,8 +42,13 @@ import { cn } from "@/lib/utils"
 import { format } from "date-fns"
 
 // DATABASE TOOLS
-import { db } from "@/lib/firebase"
-import { collection, onSnapshot, query, orderBy, where, doc, writeBatch, updateDoc, Timestamp } from "firebase/firestore"
+import {
+    subscribeToDialuxRequests,
+    updateDialuxRequest,
+    updateDialuxRequestStatuses,
+    type DialuxTimestamp,
+} from "@/lib/dialux-supabase"
+import { toast } from "sonner"
 
 // SHARED COMPONENTS
 import { PageHeader } from "@/components/page-header"
@@ -90,7 +95,7 @@ interface DialuxRequest {
     clientName?: string;
     status: string;
     priority: string;
-    createdAt: Timestamp;
+    createdAt: DialuxTimestamp | null;
     createdBy?: string;
     userId?: string;
     submittedBy?: string;
@@ -163,7 +168,9 @@ function RoleInsights({ user, requests, setShowGuide, subordinateIds }: any) {
     const hasSubordinates = subordinateIds && subordinateIds.length > 0
 
     const urgentRequests = requests.filter((r: any) => r.priority === "URGENT" && r.status !== "COMPLETED")
-    const myPending = requests.filter((r: any) => r.status === "PENDING" && r.submittedBy === user.id)
+    const myPending = requests.filter((r: any) =>
+        r.status === "PENDING" && [user.refId, user.id].includes(r.submittedBy),
+    )
     const teamPending = requests.filter((r: any) => r.status === "PENDING" && subordinateIds?.includes(r.submittedBy))
 
     const completionRate = requests.length > 0
@@ -267,7 +274,7 @@ function SkeletonRow() {
     )
 }
 
-export default function DialuxManagementPage() {
+function DialuxManagementPageContent() {
     const router = useRouter()
     const [user, setUser] = React.useState<{ id: string | null; dept: string; role: string; refId: string; name: string }>({ id: null, dept: "", role: "", refId: "", name: "" })
     const [isUserLoading, setIsUserLoading] = React.useState(true)
@@ -297,11 +304,11 @@ export default function DialuxManagementPage() {
                 const primaryRole = String(data.engiconnect_role || data.Role || data.role || "MEMBER").toUpperCase().trim()
 
                 const name = `${data.Firstname || ""} ${data.Lastname || ""}`.trim()
-                const referenceId = (data.ReferenceID || "").toUpperCase()
+                const referenceId = String(data.ReferenceID ?? "").trim()
 
                 /**
                  * ROLE DETECTION STRATEGY:
-                 * - For SALES dept: Use MongoDB Position as primary (supports TSM/TSA hierarchy)
+                 * - For SALES dept: Use the Supabase Position field for the TSM/TSA hierarchy
                  * - For other departments: Use the Supabase role as primary
                  */
                 const dept = (data.Department || "").toUpperCase()
@@ -382,7 +389,11 @@ export default function DialuxManagementPage() {
                             return hasManagerAssigned
                         })
                     }
-                    setSubordinateIds(subs.map(u => u._id))
+                    setSubordinateIds(Array.from(new Set(
+                        subs.flatMap(u => [u.ReferenceID, u._id, u.id])
+                            .filter(value => value !== null && value !== undefined && String(value).trim())
+                            .map(String),
+                    )))
                 }
             } catch (error) {
                 console.error("Profile Retrieval Error:", error)
@@ -396,9 +407,10 @@ export default function DialuxManagementPage() {
     const togglePriority = async (id: string, currentPriority: string) => {
         const newPriority = currentPriority === "URGENT" ? "NORMAL" : "URGENT";
         try {
-            await updateDoc(doc(db, "dialux_requests", id), { priority: newPriority });
+            await updateDialuxRequest(id, { priority: newPriority });
         } catch (error) {
             console.error("Error updating priority:", error);
+            toast.error(error instanceof Error ? error.message : "Unable to update priority.");
         }
     }
 
@@ -413,40 +425,33 @@ export default function DialuxManagementPage() {
         const isTSM = userRole === "TSM";
         const isManager = userRole === "MANAGER";
         const isProcurement = userDept === "PROCUREMENT";
+        const ownerIds = Array.from(new Set([user.refId, user.id].filter(Boolean) as string[]));
+        const teamOwnerIds = Array.from(new Set([...ownerIds, ...subordinateIds]));
 
-        // FIX: Apply server-side where filter for non-admin users
-        let q;
+        let createdByIds: string[] | undefined;
         if (hasGlobalAccess || isProcurement) {
-            q = query(collection(db, "dialux_requests"), orderBy("createdAt", "desc"))
-        } else if ((isTSM || isManager) && subordinateIds.length > 0) {
-            q = query(collection(db, "dialux_requests"), where("submittedBy", "in", [user.id, ...subordinateIds.slice(0, 9)]), orderBy("createdAt", "desc"))
+            createdByIds = undefined;
         } else {
-            q = query(collection(db, "dialux_requests"), where("submittedBy", "==", user.id), orderBy("createdAt", "desc"))
+            createdByIds = (isTSM || isManager) && subordinateIds.length > 0
+                ? teamOwnerIds
+                : ownerIds;
         }
 
-        const unsubscribe = onSnapshot(q, (snapshot: any) => {
-            let liveData = snapshot.docs.map((doc: any) => {
-                const data = doc.data()
-                return {
-                    id: doc.id,
-                    uid: doc.id.slice(-6).toUpperCase(),
-                    ...data,
-                    status: data.status?.toUpperCase() || "PENDING",
-                    submittedBy: data.submittedBy || data.createdBy || data.userId,
-                }
-            }) as DialuxRequest[]
-
-            // Procurement filter for paid simulations only
-            if (isProcurement) {
-                liveData = liveData.filter(r => r.assessment?.simulationType?.toLowerCase() === "paid");
-            }
+        const unsubscribe = subscribeToDialuxRequests(
+            { createdByIds },
+            (rows) => {
+            const liveData = isProcurement
+                ? rows.filter(r => r.assessment?.simulationType?.toLowerCase() === "paid")
+                : rows;
 
             setRequests(liveData)
             setIsDataLoading(false)
-        }, (error) => {
-            console.error("Firestore Sync Error:", error)
+            },
+            (error) => {
+            console.error("Supabase Dialux sync error:", error)
             setIsDataLoading(false)
-        })
+            },
+        );
 
         return () => unsubscribe()
     }, [user, isUserLoading, subordinateIds])
@@ -509,12 +514,13 @@ export default function DialuxManagementPage() {
     }
 
     const handleBulkUpdate = async (newStatus: string) => {
-        const batch = writeBatch(db);
-        selectedIds.forEach(id => {
-            batch.update(doc(db, "dialux_requests", id), { status: newStatus, updatedAt: new Date() });
-        });
-        await batch.commit();
-        setSelectedIds([]);
+        try {
+            await updateDialuxRequestStatuses(selectedIds, newStatus);
+            setSelectedIds([]);
+        } catch (error) {
+            console.error("Error updating Dialux requests:", error);
+            toast.error(error instanceof Error ? error.message : "Unable to update selected requests.");
+        }
     }
 
     const exportToExcel = () => {
@@ -532,7 +538,6 @@ export default function DialuxManagementPage() {
     }
 
     return (
-        <ProtectedPageWrapper>
             <SidebarProvider defaultOpen={false}>
                 <AppSidebar userId={user.id} />
                 <SidebarInset className="bg-[#F8FAFA] pb-24 md:pb-10">
@@ -867,6 +872,13 @@ export default function DialuxManagementPage() {
                     </main>
                 </SidebarInset>
             </SidebarProvider>
-        </ProtectedPageWrapper>
     )
+}
+
+export default function DialuxManagementPage() {
+    return (
+        <ProtectedPageWrapper>
+            <DialuxManagementPageContent />
+        </ProtectedPageWrapper>
+    );
 }

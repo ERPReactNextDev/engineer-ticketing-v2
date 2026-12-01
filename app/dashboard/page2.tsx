@@ -20,14 +20,16 @@ import {
 } from "lucide-react";
 
 import { db } from "@/lib/firebase";
-import { collection, query, where, onSnapshot, limit, orderBy, doc, getDoc } from "firebase/firestore";
+import { collection, query, where, onSnapshot, limit, orderBy } from "firebase/firestore";
 import { cn } from "@/lib/utils";
 import { isAfter } from "date-fns";
+import { checkDialuxServicePermission, subscribeToDialuxRequests } from "@/lib/dialux-supabase";
 
 export default function EngiconnectDashboard() {
     const router = useRouter()
     const [userId, setUserId] = useState<string | null>(null)
     const [userRole, setUserRole] = useState<string | null>(null) 
+    const [canAccessDialux, setCanAccessDialux] = useState(false)
     const [isLoading, setIsLoading] = useState<boolean>(true)
     const [currentTime, setCurrentTime] = useState(new Date())
     const [weather, setWeather] = useState({ temp: "--", condition: "Syncing...", code: 0 });
@@ -90,11 +92,15 @@ export default function EngiconnectDashboard() {
         { label: "Other Request", icon: MoreHorizontal, count: notifications.otherRequest, msgCount: 0, path: "/request/other", roles: ["SUPER_ADMIN", "MANAGER", "MEMBER", "ENGINEERING"] },
     ];
 
-    const services = allServices.filter(service => service.roles.includes(userRole || ""));
+    const services = allServices.filter(service =>
+        service.path === "/request/dialux"
+            ? canAccessDialux
+            : service.roles.includes(userRole || ""),
+    );
     const itemsPerPage = 6; 
     const totalPages = Math.ceil(services.length / itemsPerPage);
 
-    // --- SYNC LOGIC: MONGO (Details) + FIRESTORE (Role) ---
+    // --- SYNC LOGIC: SUPABASE PROFILE AND ROLE ---
     useEffect(() => {
         const storedUserId = localStorage.getItem("userId")
         setUserId(storedUserId)
@@ -112,16 +118,10 @@ export default function EngiconnectDashboard() {
                     profilePicture: mongoData.profilePicture || "" 
                 })
 
-                // 2. Get Role from Firestore (The correct source)
-                const userDocRef = doc(db, "users", storedUserId);
-                const userDocSnap = await getDoc(userDocRef);
-
-                let syncedRole = mongoData.Role; // Fallback
-
-                if (userDocSnap.exists()) {
-                    const firestoreData = userDocSnap.data();
-                    syncedRole = firestoreData.role || firestoreData.Role || mongoData.Role;
-                }
+                const profileRole = String(
+                    mongoData.engiconnect_role || mongoData.Role || mongoData.role || "MEMBER",
+                ).toUpperCase().trim();
+                const syncedRole = profileRole === "SUPER ADMIN" ? "SUPER_ADMIN" : profileRole;
 
                 setUserRole(syncedRole);
                 localStorage.setItem("userRole", syncedRole);
@@ -135,6 +135,20 @@ export default function EngiconnectDashboard() {
         }
         fetchPersonnelRecord()
     }, [])
+
+    useEffect(() => {
+        if (!userId) return;
+        let active = true;
+        checkDialuxServicePermission(userId)
+            .then(allowed => {
+                if (active) setCanAccessDialux(allowed);
+            })
+            .catch(error => {
+                if (active) setCanAccessDialux(false);
+                console.error("Failed to verify DIALux dashboard permissions:", error);
+            });
+        return () => { active = false; };
+    }, [userId]);
 
     useEffect(() => {
         const timer = setInterval(() => setCurrentTime(new Date()), 1000)
@@ -188,7 +202,14 @@ export default function EngiconnectDashboard() {
         const unsubShop = onSnapshot(query(collection(db, "shop_drawing_requests"), where("department", "==", "ENGINEERING"), where("status", "==", "PENDING_REVIEW")), (snap) => setNotifications(prev => ({ ...prev, shopDrawing: snap.size })));
         const unsubJob = onSnapshot(query(collection(db, "job_requests"), where("status", "==", "JR FORM FORWARD TO ENGINEERING")), (snap) => setNotifications(prev => ({ ...prev, jobRequest: snap.size })));
         const unsubOther = onSnapshot(query(collection(db, "other_requests"), where("status", "==", "PENDING")), (snap) => setNotifications(prev => ({ ...prev, otherRequest: snap.size })));
-        const unsubDialux = onSnapshot(query(collection(db, "dialux_requests"), where("status", "==", "PENDING")), (snap) => setNotifications(prev => ({ ...prev, dialuxRequest: snap.size })));
+        const unsubDialux = canAccessDialux ? subscribeToDialuxRequests(
+            { columns: "id,status" },
+            (rows) => setNotifications(prev => ({
+                ...prev,
+                dialuxRequest: rows.filter(row => row.status === "PENDING").length,
+            })),
+            (error) => console.error("Failed to load Dialux notification count:", error),
+        ) : () => {};
         
         const unsubTesting = onSnapshot(query(collection(db, "testing_tracker"), where("arrivalDate", "!=", null), limit(200)), (snap) => {
             let active = 0; let overdue = 0;
@@ -205,7 +226,7 @@ export default function EngiconnectDashboard() {
         });
 
         return () => { unsubSite(); unsubShop(); unsubJob(); unsubOther(); unsubDialux(); unsubTesting(); };
-    }, [userId]);
+    }, [userId, canAccessDialux]);
 
     const totalNotifications = notifications.siteVisit + notifications.shopDrawing + notifications.jobRequest + notifications.otherRequest + notifications.dialuxRequest;
 
@@ -267,7 +288,7 @@ export default function EngiconnectDashboard() {
                                         <div className="max-h-[400px] overflow-y-auto no-scrollbar">
                                             <NotifItem label="Site Visit Requests" count={notifications.siteVisit} icon={CalendarCheck} path="/appointments/site-visit" onClick={() => setIsNotifOpen(false)} />
                                             <NotifItem label="Job Requests" count={notifications.jobRequest} icon={FileText} path="/request/job" onClick={() => setIsNotifOpen(false)} />
-                                            <NotifItem label="Dialux Simulation" count={notifications.dialuxRequest} icon={Monitor} path="/request/dialux" onClick={() => setIsNotifOpen(false)} />
+                                            {canAccessDialux && <NotifItem label="Dialux Simulation" count={notifications.dialuxRequest} icon={Monitor} path="/request/dialux" onClick={() => setIsNotifOpen(false)} />}
                                             <NotifItem label="Shop Drawing" count={notifications.shopDrawing} icon={StreetLightIcon} path="/request/shop-drawing" onClick={() => setIsNotifOpen(false)} />
                                             <NotifItem label="Critical Testing" count={notifications.testingOverdue} icon={AlertTriangle} path="/request/testing" color="text-red-600" onClick={() => setIsNotifOpen(false)} />
                                         </div>
@@ -402,7 +423,7 @@ export default function EngiconnectDashboard() {
                                 {activeTab === "Requests" && (
                                     <>
                                         <ActivityCard label="Job" value={notifications.jobRequest} icon={FileText} />
-                                        <ActivityCard label="DIAlux" value={notifications.dialuxRequest} icon={Monitor} />
+                                        {canAccessDialux && <ActivityCard label="DIAlux" value={notifications.dialuxRequest} icon={Monitor} />}
                                         <ActivityCard label="Misc" value={notifications.otherRequest} icon={MoreHorizontal} />
                                         <ActivityCard label="Total" value={totalNotifications} icon={Bell} />
                                     </>
