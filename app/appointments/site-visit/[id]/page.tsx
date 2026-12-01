@@ -298,6 +298,7 @@ export default function AppointmentDetailsPage() {
         isSalesManagerRole(userContext.userRole, userContext.position)
     const canRequestRevision = Boolean(
         revisionPreviousStatus &&
+        status !== "SITE VISIT RESULT FORWARD TO SALES" &&
         !revisionPending &&
         (newWorkflow
             ? Boolean(revisionDecisionRole && revisionRequestorMatches)
