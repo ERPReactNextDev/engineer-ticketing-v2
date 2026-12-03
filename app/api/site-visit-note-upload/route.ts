@@ -11,8 +11,8 @@ export async function POST(request: NextRequest) {
     if (!(file instanceof File)) {
       return NextResponse.json({ error: "Select a PDF to upload." }, { status: 400 });
     }
-    if (uploadType !== null && uploadType !== "result") {
-      return NextResponse.json({ error: "The Site Visit upload type is invalid." }, { status: 400 });
+    if (uploadType !== null && uploadType !== "result" && uploadType !== "product-certificate-engineering") {
+      return NextResponse.json({ error: "The PDF upload type is invalid." }, { status: 400 });
     }
     if (
       file.size === 0 ||
@@ -31,7 +31,11 @@ export async function POST(request: NextRequest) {
     const result = await cloudinary.uploader.upload(
       `data:application/pdf;base64,${buffer.toString("base64")}`,
       {
-        folder: uploadType === "result" ? "site-visits/visit-results" : "site-visits/additional-notes",
+        folder: uploadType === "result"
+          ? "site-visits/visit-results"
+          : uploadType === "product-certificate-engineering"
+            ? "product-certificate/engineering"
+            : "site-visits/additional-notes",
         resource_type: "raw",
         use_filename: true,
         unique_filename: true,

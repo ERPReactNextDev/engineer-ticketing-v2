@@ -28,7 +28,7 @@ import {
   Package, MoreHorizontal, ThumbsUp, Wrench,
   Users, ShieldCheck, BarChart3, Settings2, BookOpen, CircleUser,
   Zap, Target, Briefcase, Clock, TrendingUp, Star, Plus, ArrowRight,
-  Activity, DoorOpen,
+  Activity, DoorOpen, FileCheck2,
 } from "lucide-react"
 
 /* ─────────────────────────────────────────────────────────
@@ -66,6 +66,7 @@ const SERVICE_MAP: Record<string, { title: string; icon: any; path: string }> = 
   shopDrawing:    { title: "Shop Drawing",        icon: Wrench,         path: "/request/shop-drawing" },
   testing:        { title: "Testing Monitor",     icon: ClipboardCheck, path: "/request/testing" },
   productRequest: { title: "SPF Product",         icon: Package,        path: "/request/product" },
+  productCertificate: { title: "Product Certificate Request", icon: FileCheck2, path: "/request/product-certificate" },
   others:         { title: "Other Request",       icon: MoreHorizontal, path: "/request/other" },
   meetingRoom:    { title: "Meeting Rooms",       icon: DoorOpen,       path: "/appointments/meeting-rooms" },
 }
@@ -101,6 +102,11 @@ function getRoleStyle(role: string) {
   return "bg-zinc-100 text-zinc-600"
 }
 
+function validUserId(value: string | null | undefined): string | null {
+  const normalized = value?.trim()
+  return normalized && normalized.toLowerCase() !== "null" ? normalized : null
+}
+
 function SidebarSkeleton() {
   return (
     <div className="px-3 space-y-1.5 pt-2">
@@ -127,6 +133,12 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const [isMounted, setIsMounted] = React.useState(false)
+  const [storedUserId, setStoredUserId] = React.useState<string | null>(null)
+  const resolvedUserId =
+    validUserId(searchParams?.get("userId")) ||
+    validUserId(searchParams?.get("id")) ||
+    validUserId(userId) ||
+    validUserId(storedUserId)
 
   const [isLoading, setIsLoading]     = React.useState(true)
   const [permsLoaded, setPermsLoaded] = React.useState(false)
@@ -139,6 +151,7 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
   // Ensure we only access searchParams on client-side
   React.useEffect(() => {
     setIsMounted(true)
+    setStoredUserId(conxStorage.getItem("userId"))
   }, [])
 
   /* ── 1. Fetch user profile ── */
@@ -146,11 +159,7 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
     // Only run on client-side to avoid SSR issues
     if (!isMounted) return
 
-    // Check URL parameter first (from TaskFlow iframe), then use prop
-    const urlUserId = searchParams?.get("userId")
-    const finalUserId = urlUserId || userId
-
-    if (!finalUserId) {
+    if (!resolvedUserId) {
       setIsLoading(false)
       setPermsLoaded(true)
       return
@@ -158,7 +167,7 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
     const run = async () => {
       try {
         // Fetch MongoDB data
-        const mongoRes = await fetch(`/api/user?id=${encodeURIComponent(finalUserId)}`)
+        const mongoRes = await fetch(`/api/user?id=${encodeURIComponent(resolvedUserId)}`)
         const mongoData = await mongoRes.json()
 
         const dept = (mongoData.Department || "").toUpperCase()
@@ -167,7 +176,7 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
         // Get role from Supabase engiconnect_role field (primary) or fallback to Role
         let engiconnectRole = "MEMBER"
         try {
-          const supabaseRes = await fetch(`/api/user?id=${encodeURIComponent(finalUserId)}`)
+          const supabaseRes = await fetch(`/api/user?id=${encodeURIComponent(resolvedUserId)}`)
           const supabaseData = await supabaseRes.json()
           if (supabaseData) {
             engiconnectRole = (supabaseData.engiconnect_role || supabaseData.Role || "MEMBER").toUpperCase()
@@ -221,7 +230,7 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
         }
         
         setUserDetails({
-          UserId:         mongoData._id || userId,
+          UserId:         mongoData._id || resolvedUserId,
           Firstname:      mongoData.Firstname      || "",
           Lastname:       mongoData.Lastname       || "",
           Email:          mongoData.Email          || "",
@@ -236,11 +245,11 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
       }
     }
     run()
-  }, [isMounted, userId, searchParams])
+  }, [isMounted, resolvedUserId])
 
   /* ── 2. Fetch role_permissions from Supabase via API ── */
   React.useEffect(() => {
-    if (!userId) {
+    if (!resolvedUserId) {
       setPermDoc(DEFAULT_PERMS)
       setPermsLoaded(true)
       return
@@ -286,11 +295,11 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
     // Poll every 30 seconds for changes
     const interval = setInterval(loadPermissions, 30000)
     return () => clearInterval(interval)
-  }, [userId, userDetails.Department, userDetails.Role])
+  }, [resolvedUserId, userDetails.Department, userDetails.Role])
 
   /* ── 3. Poll user status to force logout if resigned/terminated ── */
   React.useEffect(() => {
-    if (!userId) return
+    if (!resolvedUserId) return
 
     const checkUserStatus = async () => {
       try {
@@ -326,14 +335,14 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
     // Poll every 30 seconds
     const interval = setInterval(checkUserStatus, 30000)
     return () => clearInterval(interval)
-  }, [userId])
+  }, [resolvedUserId])
 
   /* ── 4. Append userId to links ── */
   const appendId = React.useCallback((url: string) =>
-    userId
-      ? url.includes("?") ? `${url}&userId=${userId}` : `${url}?userId=${userId}`
+    resolvedUserId
+      ? url.includes("?") ? `${url}&userId=${encodeURIComponent(resolvedUserId)}` : `${url}?userId=${encodeURIComponent(resolvedUserId)}`
       : url,
-    [userId]
+    [resolvedUserId]
   )
 
   /* ── 5. Build nav ── */
@@ -426,7 +435,7 @@ export function AppSidebar({ userId, ...props }: AppSidebarProps) {
   const dept            = userDetails.Department?.trim()
   const role            = userDetails.Role?.trim()
   const enabledServices = Object.values(permDoc.services).filter(Boolean).length
-  const isGuest         = !userId
+  const isGuest         = !resolvedUserId
 
   return (
     <Sidebar

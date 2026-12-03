@@ -83,6 +83,7 @@ type PermissionDoc = {
         meetingRoom:    boolean
         shopDrawing:    boolean
         productRequest: boolean
+        productCertificate: boolean
         recommendation: boolean
     }
     nav: {
@@ -118,7 +119,7 @@ const DEFAULT_PERMISSIONS: PermissionDoc = {
     services: {
         dialux: false, others: false, testing: false, siteVisit: false,
         jobRequest: false, meetingRoom: false, shopDrawing: false,
-        productRequest: false, recommendation: false,
+        productRequest: false, productCertificate: false, recommendation: false,
     },
     nav: {
         team: false, admin: false, analytics: false,
@@ -206,6 +207,7 @@ const SECTIONS = [
             { key: "shopDrawing",    label: "Shop Drawings",        icon: Wrench },
             { key: "testing",        label: "Testing & Monitoring", icon: ClipboardCheck },
             { key: "productRequest", label: "Product Requests",     icon: Package },
+            { key: "productCertificate", label: "Product Certificate Request", icon: FileText },
             { key: "others",         label: "Other Requests",       icon: MoreHorizontal },
             { key: "meetingRoom",    label: "Meeting Rooms",        icon: Building2 },
         ],
@@ -729,7 +731,7 @@ export default function PermissionsPage() {
                             doc_id: "ENGINEERING_MANAGER",
                             department: "ENGINEERING",
                             role: "MANAGER",
-                            services: { dialux: true, others: true, testing: true, siteVisit: true, jobRequest: true, meetingRoom: false, shopDrawing: true, productRequest: false, recommendation: true },
+                            services: { dialux: true, others: true, testing: true, siteVisit: true, jobRequest: true, meetingRoom: false, shopDrawing: true, productRequest: false, productCertificate: false, recommendation: true },
                             nav: { team: true, admin: true, analytics: true, helpCenter: true, systemSettings: true },
                             security: { manage2FA: true, managePin: true, changePassword: true, viewActivityLog: true, manageBiometrics: true },
                             account: { editProfile: true, preferences: true, viewProfile: true },
@@ -739,7 +741,7 @@ export default function PermissionsPage() {
                             doc_id: "IT_SUPER ADMIN",
                             department: "IT",
                             role: "SUPER ADMIN",
-                            services: { dialux: true, others: true, testing: true, siteVisit: true, jobRequest: true, meetingRoom: true, shopDrawing: true, productRequest: true, recommendation: true },
+                            services: { dialux: true, others: true, testing: true, siteVisit: true, jobRequest: true, meetingRoom: true, shopDrawing: true, productRequest: true, productCertificate: true, recommendation: true },
                             nav: { team: true, admin: true, analytics: true, helpCenter: true, systemSettings: true },
                             security: { manage2FA: true, managePin: true, changePassword: true, viewActivityLog: true, manageBiometrics: true },
                             account: { editProfile: true, preferences: true, viewProfile: true },

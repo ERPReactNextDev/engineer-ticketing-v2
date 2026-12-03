@@ -27,6 +27,7 @@ const ROUTE_SERVICE_MAP: Record<string, string> = {
   "/request/job": "jobRequest",
   "/request/other": "others",
   "/request/product": "productRequest",
+  "/request/product-certificate": "productCertificate",
   "/request/shop-drawing": "shopDrawing",
   "/request/testing": "testing",
   "/appointments/meeting-rooms": "meetingRoom",

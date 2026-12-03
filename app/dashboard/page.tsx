@@ -20,7 +20,7 @@ import {
     ArrowUpRight, Clock, CheckCircle2, AlertTriangle, Layers, MessageSquare, ChevronRight,
     LucideProps, LucideIcon, Package, TrendingUp, LayoutDashboard,
     Wrench, BarChart3, Zap,
-    ChevronLeft, Users, MapPin, ShieldCheck, DoorOpen
+    ChevronLeft, Users, MapPin, ShieldCheck, DoorOpen, FileCheck2
 } from "lucide-react";
 
 import { db } from "@/lib/firebase";
@@ -60,6 +60,7 @@ import { listJobRequests } from "@/lib/job-request-supabase";
 import { getAppointmentSupabaseClient } from "@/lib/appointment-supabase";
 import { needsSiteVisitAttention } from "@/lib/site-visit-notifications";
 import { subscribeToDialuxRequests } from "@/lib/dialux-supabase";
+import { parseProductCertificateChatMessages } from "@/lib/product-certificate-chat";
 
 /* ─────────────────────────────────────────────
    CUSTOM ICON
@@ -1028,8 +1029,9 @@ function EngiconnectDashboardContent() {
         testingActive: 0, testingOverdue: 0, otherRequest: 0,
         dialuxRequest: 0, dialuxInProgress: 0, dialuxCompleted: 0,
         unreadMessages: 0,
-        unreadByService: { dialux: 0, jobRequest: 0, siteVisit: 0, shopDrawing: 0, product: 0, others: 0 },
+        unreadByService: { dialux: 0, jobRequest: 0, siteVisit: 0, shopDrawing: 0, product: 0, productCertificate: 0, others: 0 },
         productRequest: 0,
+        productCertificateRequest: 0,
         meetingRoomPending: 0,
     })
     const [recentActivity, setRecentActivity] = useState<any[]>([])
@@ -1322,6 +1324,118 @@ function EngiconnectDashboardContent() {
             void appointmentSupabase.removeChannel(channel)
         }
     }, [userId, userDept, userRole, subordinateIds, subordinateReferenceIds, userDetails.ReferenceID])
+
+    useEffect(() => {
+        if (!userId || !userDept || !userRole) return
+
+        let isActive = true
+        let requestInProgress = false
+        const department = userDept.toUpperCase()
+        const role = userRole.toUpperCase()
+        const position = userDetails.Position.toUpperCase()
+        const isEngineering = department === "ENGINEERING"
+        const isEngineeringManager = isEngineering && (role.includes("MANAGER") || position.includes("MANAGER"))
+        const isEngineeringLeader = isEngineering && (role.includes("LEADER") || position.includes("LEADER"))
+        const isEngineeringAssociate = isEngineering && !isEngineeringManager && !isEngineeringLeader
+        const isTsm = role.includes("TSM") || position.includes("TERRITORY SALES MANAGER")
+        const isSalesManager = department === "SALES" && !isTsm && (
+            role.includes("MANAGER") ||
+            role.includes("SALES HEAD") ||
+            position.includes("MANAGER") ||
+            position.includes("SALES HEAD")
+        )
+        const currentUserIds = new Set([userId, userDetails.ReferenceID].filter(Boolean).map(String))
+
+        const refreshProductCertificateNotifications = async () => {
+            if (requestInProgress) return
+            requestInProgress = true
+            try {
+                const { data, error } = await supabase
+                    .from("product_certificate_request")
+                    .select("status,messages")
+
+                if (error) throw error
+                if (!isActive) return
+
+                const requests = data ?? []
+                const pending = requests.filter((request) => {
+                    const status = typeof request.status === "string" ? request.status.toUpperCase().trim() : ""
+                    if (status === "PC FORWARD TO TSM") return isTsm
+                    if (status === "PC FORWARD TO SALES HEAD") return isSalesManager
+                    if (status === "PC RESULT FORWARD TO SALES") return department === "SALES"
+                    if (status === "PC FORWARD TO ENGINEERING" || status === "PC APPROVED BY ENGINEERING ASSOCIATE") return isEngineeringAssociate
+                    if (status === "PC FORWARD TO ENGINEERING LEADER" || status === "PC APPROVED BY ENGINEERING LEADER") return isEngineeringLeader
+                    if (status === "PC FORWARD TO ENGINEERING MANAGER" || status === "PC APPROVED BY ENGINEERING MANAGER") return isEngineeringManager
+                    return false
+                }).length
+                const unreadMessages = requests.reduce((total, request) => {
+                    return total + parseProductCertificateChatMessages(request.messages).filter((message) => {
+                        if (!message || typeof message !== "object" || Array.isArray(message)) return false
+                        const item = message as {
+                            senderId?: unknown
+                            seenBy?: unknown
+                            isPrivate?: unknown
+                            privateRecipientId?: unknown
+                            privateTo?: unknown
+                        }
+                        const senderId = typeof item.senderId === "string" ? item.senderId : ""
+                        if (currentUserIds.has(senderId)) return false
+                        const seenBy = Array.isArray(item.seenBy)
+                            ? item.seenBy.filter((id): id is string => typeof id === "string")
+                            : []
+                        if (seenBy.some((id) => currentUserIds.has(id))) return false
+                        if (item.isPrivate === true && department !== "IT") {
+                            const recipientId = typeof item.privateRecipientId === "string"
+                                ? item.privateRecipientId
+                                : typeof item.privateTo === "string"
+                                    ? item.privateTo
+                                    : ""
+                            if (!currentUserIds.has(recipientId)) return false
+                        }
+                        return true
+                    }).length
+                }, 0)
+
+                setNotifications((previous) => ({
+                    ...previous,
+                    productCertificateRequest: pending,
+                    unreadByService: {
+                        ...previous.unreadByService,
+                        productCertificate: unreadMessages,
+                    },
+                }))
+            } catch (error) {
+                console.error("Failed to load Product Certificate dashboard notifications:", error)
+            } finally {
+                requestInProgress = false
+            }
+        }
+
+        void refreshProductCertificateNotifications()
+        const channel = supabase
+            .channel(`product-certificate-dashboard-notifications-${userId}`)
+            .on("postgres_changes", {
+                event: "*",
+                schema: "public",
+                table: "product_certificate_request",
+            }, () => {
+                void refreshProductCertificateNotifications()
+            })
+            .subscribe((channelStatus, error) => {
+                if (channelStatus === "CHANNEL_ERROR" || channelStatus === "TIMED_OUT") {
+                    console.error("PRODUCT_CERTIFICATE_NOTIFICATION_REALTIME_ERROR", error || channelStatus)
+                }
+            })
+        const refreshInterval = window.setInterval(() => {
+            void refreshProductCertificateNotifications()
+        }, 30000)
+
+        return () => {
+            isActive = false
+            window.clearInterval(refreshInterval)
+            void supabase.removeChannel(channel)
+        }
+    }, [userId, userDept, userRole, userDetails.ReferenceID, userDetails.Position])
 
     useEffect(() => {
         if (!db || !userId) return
@@ -1645,6 +1759,7 @@ function EngiconnectDashboardContent() {
             { label: "SPF Shop Drawing Request", icon: StreetLightIcon as LucideIcon, count: notifications.shopDrawing, msgCount: notifications.unreadByService.shopDrawing, path: "/request/shop-drawing", key: "shopDrawing" },
             { label: "Testing Monitoring", icon: ClipboardCheck, count: notifications.testingActive + notifications.testingOverdue, msgCount: 0, path: "/request/testing", key: "testing" },
             { label: "SPF Product Request", icon: Package, count: notifications.productRequest || 0, msgCount: notifications.unreadByService.product || 0, path: "/request/product", key: "productRequest" },
+            { label: "Product Certificate Request", icon: FileCheck2, count: notifications.productCertificateRequest, msgCount: notifications.unreadByService.productCertificate, path: "/request/product-certificate", key: "productCertificate" },
             { label: "Other Request", icon: MoreHorizontal, count: notifications.otherRequest, msgCount: notifications.unreadByService.others, path: "/request/other", key: "other" },
             { label: "Meeting Rooms", icon: DoorOpen, count: notifications.meetingRoomPending || 0, msgCount: 0, path: "/appointments/meeting-rooms", key: "meetingRoom" },
         ]
@@ -1655,7 +1770,7 @@ function EngiconnectDashboardContent() {
     // For Admin dept — only count meeting room pending bookings in the bell badge
     const totalNotifications = userDetails.Department?.toUpperCase() === "ADMIN"
         ? (notifications.meetingRoomPending || 0)
-        : notifications.siteVisit + notifications.shopDrawing + notifications.testingOverdue + notifications.jobRequest + notifications.otherRequest + notifications.dialuxRequest + notifications.productRequest
+        : notifications.siteVisit + notifications.shopDrawing + notifications.testingOverdue + notifications.jobRequest + notifications.otherRequest + notifications.dialuxRequest + notifications.productRequest + notifications.productCertificateRequest
     const getWeatherIcon = (condition: string, size: number) => {
         const isNight = currentTime.getHours() >= 18 || currentTime.getHours() < 6
         switch (condition) {

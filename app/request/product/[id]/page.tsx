@@ -73,6 +73,7 @@ interface ProductCell {
   spfRemarksPd: string;
   spfRemarksProcurement: string;
   supplierModelCode: string;
+  warranty: string;
 }
 
 interface VersionHistoryItem {
@@ -285,6 +286,7 @@ function parseAllProducts(offers: any, exchangeRate: string): ProductCell[][] {
   const rowSpfRemarksPd = offers.spf_remarks_pd ? offers.spf_remarks_pd.split("|ROW|") : [];
   const rowSpfRemarksProcurement = offers.spf_remarks_procurement ? offers.spf_remarks_procurement.split("|ROW|") : [];
   const rowSupplierModelCodes = split(offers.supplier_model_code ?? "");
+  const rowWarranties = split(offers.warranty ?? "");
 
   const parsed = rowImages.map((rowStr, rIdx) =>
     rowStr.split("|ROW|").map((img, pIdx) => {
@@ -346,6 +348,7 @@ function parseAllProducts(offers: any, exchangeRate: string): ProductCell[][] {
         spfRemarksPd: rowSpfRemarksPd[flatIndex]?.trim() ?? "-",
         spfRemarksProcurement: rowSpfRemarksProcurement[flatIndex]?.trim() ?? "-",
         supplierModelCode: rowSupplierModelCodes[rIdx]?.split("|ROW|")[pIdx]?.trim() ?? "-",
+        warranty: rowWarranties[flatIndex]?.trim() || "-",
         rowIndex: rIdx,
         productIndex: pIdx,
       };
@@ -2025,6 +2028,15 @@ export default function ProcurementDetailPage() {
                                               ))}
                                             </div>
                                           ) : <p className="text-[10px] text-zinc-300 italic">No specs available.</p>}
+
+                                          {/* Warranty (per offer) */}
+                                          <div className="mt-3 pt-2 border-t border-zinc-100 flex items-center gap-1.5">
+                                            <ShieldCheck size={10} className="text-emerald-500 flex-shrink-0" />
+                                            <p className="text-[8px] font-black text-zinc-400 uppercase tracking-widest">Warranty:</p>
+                                            <p className="text-[10px] font-bold text-zinc-700">
+                                              {p.warranty && p.warranty !== "-" ? p.warranty : "—"}
+                                            </p>
+                                          </div>
                                         </div>
                                       </div>
                                     </div>

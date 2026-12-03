@@ -33,6 +33,12 @@ import {
   parseDialuxChatMessages,
   saveDialuxChatMessages,
 } from "@/lib/dialux-supabase";
+import {
+  getProductCertificateChatMessages,
+  getProductCertificateSupabaseClient,
+  parseProductCertificateChatMessages,
+  saveProductCertificateChatMessages,
+} from "@/lib/product-certificate-chat";
 
 const EngiConnectLogo = () => (
   <div className="flex items-center justify-center size-9 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-xl shadow-lg rotate-3">
@@ -96,7 +102,9 @@ function parseSupabaseChatMessages(collectionName: string, value: unknown): Mess
     ? parseJobRequestChatMessages(value)
     : collectionName === "appointments"
       ? parseSiteVisitChatMessages(value)
-      : parseDialuxChatMessages(value);
+      : collectionName === "product_certificate_request"
+        ? parseProductCertificateChatMessages(value)
+        : parseDialuxChatMessages(value);
   return parsed.filter(isChatMessage);
 }
 
@@ -105,13 +113,16 @@ async function getSupabaseChatMessages(collectionName: string, id: string): Prom
     ? await getJobRequestChatMessages(id)
     : collectionName === "appointments"
       ? await getSiteVisitChatMessages(id)
-      : await getDialuxChatMessages(id);
+      : collectionName === "product_certificate_request"
+        ? await getProductCertificateChatMessages(id)
+        : await getDialuxChatMessages(id);
   return messages.filter(isChatMessage);
 }
 
 async function saveSupabaseChatMessages(collectionName: string, id: string, messages: Message[]): Promise<void> {
   if (collectionName === "job_requests") return saveJobRequestChatMessages(id, messages);
   if (collectionName === "appointments") return saveSiteVisitChatMessages(id, messages);
+  if (collectionName === "product_certificate_request") return saveProductCertificateChatMessages(id, messages);
   return saveDialuxChatMessages(id, messages);
 }
 
@@ -131,8 +142,9 @@ export function CollaborationHub({
   const isSupabaseJobRequest = collectionName === "job_requests";
   const isSupabaseAppointment = collectionName === "appointments";
   const isSupabaseDialux = collectionName === "dialux_requests";
-  const isSupabaseChat = isSupabaseJobRequest || isSupabaseAppointment || isSupabaseDialux;
-  const effectiveDocId = isSupabaseAppointment || isSupabaseDialux ? requestId : spfNumber;
+  const isSupabaseProductCertificate = collectionName === "product_certificate_request";
+  const isSupabaseChat = isSupabaseJobRequest || isSupabaseAppointment || isSupabaseDialux || isSupabaseProductCertificate;
+  const effectiveDocId = isSupabaseAppointment || isSupabaseDialux || isSupabaseProductCertificate ? requestId : spfNumber;
   
   // Debug logging
   React.useEffect(() => {
@@ -163,6 +175,8 @@ export function CollaborationHub({
       ? parseJobRequestChatMessages(messages).filter(isChatMessage)
       : isSupabaseAppointment
         ? parseSiteVisitChatMessages(messages).filter(isChatMessage)
+        : isSupabaseProductCertificate
+          ? parseProductCertificateChatMessages(messages).filter(isChatMessage)
         : isSupabaseDialux
           ? parseDialuxChatMessages(messages).filter(isChatMessage)
         : messages
@@ -228,7 +242,9 @@ export function CollaborationHub({
         ? getJobRequestSupabaseClient()
         : isSupabaseAppointment
           ? getAppointmentSupabaseClient()
-          : getDialuxSupabaseClient();
+          : isSupabaseProductCertificate
+            ? getProductCertificateSupabaseClient()
+            : getDialuxSupabaseClient();
       if (!supabase) {
         console.error("Supabase chat is not configured.");
         startFallbackPolling();
@@ -241,13 +257,19 @@ export function CollaborationHub({
 
       void loadMessages();
       const channel = supabase
-        .channel(`${isSupabaseJobRequest ? "job-request" : isSupabaseAppointment ? "site-visit" : "dialux"}-chat-${effectiveDocId}`)
+        .channel(`${isSupabaseJobRequest ? "job-request" : isSupabaseAppointment ? "site-visit" : isSupabaseProductCertificate ? "product-certificate" : "dialux"}-chat-${effectiveDocId}`)
         .on(
           "postgres_changes",
           {
             event: "UPDATE",
             schema: "public",
-            table: isSupabaseJobRequest ? "job_requests" : isSupabaseAppointment ? "appointments" : "dialux_request",
+            table: isSupabaseJobRequest
+              ? "job_requests"
+              : isSupabaseAppointment
+                ? "appointments"
+                : isSupabaseProductCertificate
+                  ? "product_certificate_request"
+                  : "dialux_request",
             filter: `id=eq.${effectiveDocId}`,
           },
           (payload) => {
@@ -266,7 +288,7 @@ export function CollaborationHub({
           if (!active) return;
           if (subscriptionStatus === "SUBSCRIBED") {
             setIsRealtimeConnected(true);
-            if (!isSupabaseAppointment && fallbackTimer) {
+            if (!isSupabaseAppointment && !isSupabaseProductCertificate && fallbackTimer) {
               clearInterval(fallbackTimer);
               fallbackTimer = undefined;
             }
@@ -280,7 +302,7 @@ export function CollaborationHub({
           }
         });
 
-      if (isSupabaseAppointment || isSupabaseDialux) startFallbackPolling();
+      if (isSupabaseAppointment || isSupabaseDialux || isSupabaseProductCertificate) startFallbackPolling();
 
       return () => {
         active = false;
@@ -305,7 +327,7 @@ export function CollaborationHub({
     });
 
     return () => unsubscribe();
-  }, [effectiveDocId, collectionName, isSupabaseChat, isSupabaseJobRequest, isSupabaseAppointment, isSupabaseDialux]);
+  }, [effectiveDocId, collectionName, isSupabaseChat, isSupabaseJobRequest, isSupabaseAppointment, isSupabaseDialux, isSupabaseProductCertificate]);
 
   // Update localMessages when prop messages change (for initial load)
   useEffect(() => {
