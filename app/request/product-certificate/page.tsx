@@ -22,7 +22,7 @@ type ProductCertificateRequestRow = Record<string, unknown> & {
 
 const PAGE_SIZE = 10
 
-export default function ProductCertificateRequestPage() {
+function ProductCertificateRequestContent() {
     const router = useRouter()
     const searchParams = useSearchParams()
     const userId = searchParams?.get("userId")
@@ -241,5 +241,20 @@ export default function ProductCertificateRequestPage() {
                 </SidebarInset>
             </SidebarProvider>
         </ProtectedPageWrapper>
+    )
+}
+
+export default function ProductCertificateRequestPage() {
+    return (
+        <React.Suspense
+            fallback={
+                <div className="flex min-h-screen items-center justify-center gap-2 text-sm text-zinc-500">
+                    <Loader2 className="size-4 animate-spin" />
+                    Loading product certificate requests...
+                </div>
+            }
+        >
+            <ProductCertificateRequestContent />
+        </React.Suspense>
     )
 }
