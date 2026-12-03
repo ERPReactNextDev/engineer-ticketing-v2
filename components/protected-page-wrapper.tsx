@@ -28,6 +28,7 @@ const ROUTE_SERVICE_MAP: Record<string, string> = {
   "/request/other": "others",
   "/request/product": "productRequest",
   "/request/product-certificate": "productCertificate",
+  "/spf-analytics": "spfAnalytics",
   "/request/shop-drawing": "shopDrawing",
   "/request/testing": "testing",
   "/appointments/meeting-rooms": "meetingRoom",
@@ -50,20 +51,14 @@ function ProtectedContent({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || ""; // Default to empty string to avoid null errors
   const requiredService = getRequiredService(pathname);
   const isStrictDialuxRoute = requiredService === "dialux";
-  const [loading, setLoading] = useState(!hasBeenVerifiedThisSession || isStrictDialuxRoute);
-  const [progress, setProgress] = useState(hasBeenVerifiedThisSession ? 100 : 0);
+  const [loading, setLoading] = useState(!hasBeenVerifiedThisSession || Boolean(requiredService));
+  const [progress, setProgress] = useState(hasBeenVerifiedThisSession && !requiredService ? 100 : 0);
   const [accessDenied, setAccessDenied] = useState(false);
 
   useEffect(() => {
     // Kung verified na sa session na ito, huwag nang mag-loading
-    if (hasBeenVerifiedThisSession && !isStrictDialuxRoute) {
-      setLoading(false);
+    if (hasBeenVerifiedThisSession && !isStrictDialuxRoute && !requiredService) {
       return;
-    }
-
-    if (isStrictDialuxRoute) {
-      setLoading(true);
-      setAccessDenied(false);
     }
 
     // Progress bar animation logic

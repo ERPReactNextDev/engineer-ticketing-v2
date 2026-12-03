@@ -67,6 +67,7 @@ const SERVICE_MAP: Record<string, { title: string; icon: any; path: string }> = 
   testing:        { title: "Testing Monitor",     icon: ClipboardCheck, path: "/request/testing" },
   productRequest: { title: "SPF Product",         icon: Package,        path: "/request/product" },
   productCertificate: { title: "Product Certificate Request", icon: FileCheck2, path: "/request/product-certificate" },
+  spfAnalytics:   { title: "SPF Analytics",       icon: BarChart3,      path: "/spf-analytics" },
   others:         { title: "Other Request",       icon: MoreHorizontal, path: "/request/other" },
   meetingRoom:    { title: "Meeting Rooms",       icon: DoorOpen,       path: "/appointments/meeting-rooms" },
 }

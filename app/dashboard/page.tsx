@@ -1759,6 +1759,7 @@ function EngiconnectDashboardContent() {
             { label: "SPF Shop Drawing Request", icon: StreetLightIcon as LucideIcon, count: notifications.shopDrawing, msgCount: notifications.unreadByService.shopDrawing, path: "/request/shop-drawing", key: "shopDrawing" },
             { label: "Testing Monitoring", icon: ClipboardCheck, count: notifications.testingActive + notifications.testingOverdue, msgCount: 0, path: "/request/testing", key: "testing" },
             { label: "SPF Product Request", icon: Package, count: notifications.productRequest || 0, msgCount: notifications.unreadByService.product || 0, path: "/request/product", key: "productRequest" },
+            { label: "SPF Analytics", icon: BarChart3, count: 0, msgCount: 0, path: "/spf-analytics", key: "spfAnalytics" },
             { label: "Product Certificate Request", icon: FileCheck2, count: notifications.productCertificateRequest, msgCount: notifications.unreadByService.productCertificate, path: "/request/product-certificate", key: "productCertificate" },
             { label: "Other Request", icon: MoreHorizontal, count: notifications.otherRequest, msgCount: notifications.unreadByService.others, path: "/request/other", key: "other" },
             { label: "Meeting Rooms", icon: DoorOpen, count: notifications.meetingRoomPending || 0, msgCount: 0, path: "/appointments/meeting-rooms", key: "meetingRoom" },
