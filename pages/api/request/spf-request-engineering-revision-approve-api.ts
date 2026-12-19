@@ -38,6 +38,15 @@ export default async function handler(
   }
 
   try {
+    // Preserve the state that existed before the revision request.
+    const { data: creationData, error: creationFetchError } = await supabase
+      .from("spf_creation")
+      .select("status, previous_status")
+      .eq("spf_number", spf_number)
+      .single();
+
+    if (creationFetchError) throw creationFetchError;
+
     // Fetch the latest revision history record for this spf_number
     const { data: latestRevision, error: revisionError } = await supabase
       .from("spf_request_revision_history")
@@ -81,6 +90,7 @@ export default async function handler(
       .from("spf_creation")
       .update({
         status: "For Revision by TL",
+        previous_status: creationData?.previous_status || creationData?.status,
         date_updated: new Date().toISOString()
       })
       .eq("spf_number", spf_number);

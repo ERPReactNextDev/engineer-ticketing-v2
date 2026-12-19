@@ -38,7 +38,7 @@ const ROUTE_SERVICE_MAP: Record<string, string> = {
 // Helper to get required service from path
 function getRequiredService(pathname: string): string | null {
   for (const [route, service] of Object.entries(ROUTE_SERVICE_MAP)) {
-    if (pathname.startsWith(route)) {
+    if (pathname === route || pathname.startsWith(`${route}/`)) {
       return service;
     }
   }
@@ -148,7 +148,7 @@ function ProtectedContent({ children }: { children: React.ReactNode }) {
         // For appointments and requests, check if user has service enabled
         if (requiredService && (isStrictDialuxRoute || (userDept !== "IT" && userDept !== "PROCUREMENT"))) {
           try {
-            const serviceQuery = isStrictDialuxRoute ? "&service=dialux" : "";
+            const serviceQuery = `&service=${encodeURIComponent(requiredService)}`;
             const permissionCheck = await fetchFromAPI(
               `/api/permissions/check?userId=${encodeURIComponent(finalUserId || "")}${serviceQuery}`,
             )
@@ -157,7 +157,8 @@ function ProtectedContent({ children }: { children: React.ReactNode }) {
             if (
               isStrictDialuxRoute
                 ? permissionCheck.hasAccess !== true || services?.dialux !== true
-                : services && !services[requiredService]
+                : permissionCheck.bypass !== true &&
+                  (permissionCheck.hasAccess !== true || services?.[requiredService] !== true)
             ) {
               // User doesn't have permission for this service
               setAccessDenied(true);

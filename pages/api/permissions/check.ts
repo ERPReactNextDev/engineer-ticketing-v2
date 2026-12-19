@@ -5,7 +5,7 @@ import { fetchRolePermission } from "@/lib/ModuleGlobal/supabase";
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const { method } = req;
   const { userId } = req.query;
-  const requiredService = req.query.service;
+  const requiredService = typeof req.query.service === "string" ? req.query.service : undefined;
 
   if (method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -13,6 +13,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   if (!userId || typeof userId !== "string") {
     return res.status(400).json({ error: "User ID is required" });
+  }
+
+  if (req.query.service !== undefined && !requiredService) {
+    return res.status(400).json({ error: "Service must be a single value" });
   }
 
   try {
@@ -43,7 +47,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const userDept = String(user.Department || user.department || "").trim().toUpperCase();
     const primaryRole = String(user.engiconnect_role || user.Role || user.role || "GUEST").trim().toUpperCase();
     const position = String(user.Position || user.position || "").trim().toUpperCase();
-    const permissionRole = requiredService === "dialux" &&
+    const permissionRole = requiredService &&
       (userDept === "SALES" || userDept === "ADMIN") &&
       position &&
       !position.includes("MEMBER")
@@ -102,7 +106,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
       
       return res.status(200).json({
-        hasAccess: true,
+        hasAccess: requiredService ? services?.[requiredService] === true : true,
         isDashboardAllowed: rolePermission.is_dashboard_allowed !== false,
         permissions: rolePermission,
         services: services || {},
@@ -113,7 +117,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // If no role permission found, check if role is GUEST
     if (userRole === "GUEST") {
       return res.status(200).json({
-        hasAccess: true,
+        hasAccess: !requiredService,
         isDashboardAllowed: false,
         permissions: null,
         services: {},
@@ -123,7 +127,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     // Default: allow access if no explicit permission found
     return res.status(200).json({
-      hasAccess: true,
+      hasAccess: requiredService ? false : true,
       isDashboardAllowed: true,
       permissions: null,
       services: {},

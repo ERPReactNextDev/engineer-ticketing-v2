@@ -632,8 +632,17 @@ export default function ProcurementDetailPage() {
           .single();
 
         if (!error && revisionData) {
-          // Check if this revision is "Requested By" a department or "Requested by TL" (pending approval)
-          if (revisionData.revision_result?.startsWith("Requested By") || revisionData.revision_result === "Requested by TL") {
+          const status = (spfData.status || "").toUpperCase();
+          const isRevisionApprovedByEngineering =
+            status === "FOR REVISION BY TL" &&
+            revisionData.revision_result?.startsWith("Request Approved By");
+          const isRevisionRequestPending =
+            revisionData.revision_result?.startsWith("Requested By") ||
+            revisionData.revision_result === "Requested by TL";
+
+          // Requested revisions wait for Engineering.
+          // "For Revision by TL" waits for the Team Lead to approve or reject.
+          if (isRevisionRequestPending || isRevisionApprovedByEngineering) {
             setLatestRevision(revisionData);
           } else {
             setLatestRevision(null);
@@ -649,7 +658,7 @@ export default function ProcurementDetailPage() {
     // Poll for revision updates every 5 seconds
     const interval = setInterval(fetchLatestRevision, 5000);
     return () => clearInterval(interval);
-  }, [spfData?.spf_number]);
+  }, [spfData?.spf_number, spfData?.status]);
 
   async function fetchVersionHistory(spfNumber: string) {
     try {
@@ -1127,7 +1136,11 @@ export default function ProcurementDetailPage() {
     
     setIsSaving(true);
     try {
-      const res = await fetch("/api/request/spf-request-engineering-revision-approve-api", {
+      const isTLStage = (spfData?.status || "").toUpperCase() === "FOR REVISION BY TL";
+      const endpoint = isTLStage
+        ? "/api/request/spf-request-tl-revision-approve-api"
+        : "/api/request/spf-request-engineering-revision-approve-api";
+      const res = await fetch(endpoint, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spf_number: latestRevision.spf_number }),
@@ -1152,7 +1165,11 @@ export default function ProcurementDetailPage() {
     
     setIsSaving(true);
     try {
-      const res = await fetch("/api/request/spf-request-engineering-revision-reject-api", {
+      const isTLStage = (spfData?.status || "").toUpperCase() === "FOR REVISION BY TL";
+      const endpoint = isTLStage
+        ? "/api/request/spf-request-tl-revision-reject-api"
+        : "/api/request/spf-request-engineering-revision-reject-api";
+      const res = await fetch(endpoint, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spf_number: latestRevision.spf_number }),
@@ -3124,15 +3141,22 @@ Recommended SRP: ${formatPHP(calcResult.srp)}
                 {revisionAction === "approve" ? <CheckCircle2 size={16} className="text-white" /> : <XCircle size={16} className="text-white" />}
               </div>
               <DialogTitle className="text-[13px] font-black uppercase tracking-widest">
-                {revisionAction === "approve" ? "Approve Revision by Engineering?" : "Reject Revision by Engineering?"}
+                {(spfData?.status || "").toUpperCase() === "FOR REVISION BY TL"
+                  ? (revisionAction === "approve" ? "Approve Revision by TL?" : "Reject Revision by TL?")
+                  : (revisionAction === "approve" ? "Approve Revision by Engineering?" : "Reject Revision by Engineering?")
+                }
               </DialogTitle>
             </div>
 
             <div className="space-y-3">
               <DialogDescription className="text-sm text-zinc-500 leading-relaxed">
-                {revisionAction === "approve" 
-                  ? "This will approve the revision request and update the SPF status to 'For Revision by TL'."
-                  : "This will reject the revision request and revert the SPF to its previous state."
+                {(spfData?.status || "").toUpperCase() === "FOR REVISION BY TL"
+                  ? (revisionAction === "approve"
+                    ? "This will approve the revision request and return the SPF to Processing by PD."
+                    : "This will reject the revision request and revert the SPF to its previous state.")
+                  : (revisionAction === "approve"
+                    ? "This will approve the revision request and update the SPF status to 'For Revision by TL'."
+                    : "This will reject the revision request and revert the SPF to its previous state.")
                 }
               </DialogDescription>
 
